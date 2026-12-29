@@ -1,0 +1,162 @@
+[
+  {
+    "id": "q01",
+    "query": "Where is get_retrieval_params defined?",
+    "intent": "find_definition",
+    "source_type": "code",
+    "expected_files": ["app/agent/intent_routing.py"],
+    "expected_symbols": ["get_retrieval_params"],
+    "answerable": true,
+    "reference_answer": "get_retrieval_params is defined in app/agent/intent_routing.py and returns a RetrievalParams namedtuple from _INTENT_TABLE or _DEFAULT when intent routing is disabled or the intent is unknown."
+  },
+  {
+    "id": "q02",
+    "query": "Where is the MAX_RAG_ITERATIONS config option defined and what is its default?",
+    "intent": "find_config",
+    "source_type": "code",
+    "expected_files": ["app/config.py"],
+    "expected_symbols": ["Config"],
+    "answerable": true,
+    "reference_answer": "MAX_RAG_ITERATIONS is defined on Config in app/config.py with a default of 2."
+  },
+  {
+    "id": "q03",
+    "query": "How does the LangGraph feedback loop decide whether to retrieve again or end?",
+    "intent": "trace_logic",
+    "source_type": "code",
+    "expected_files": ["app/agent/graph.py", "app/agent/reviewer.py"],
+    "expected_symbols": ["_should_loop", "review_node"],
+    "answerable": true,
+    "reference_answer": "_should_loop in app/agent/graph.py loops back to retrieve only when confidence is not 'high', followup_queries is non-empty, and iteration < config.MAX_RAG_ITERATIONS; otherwise it routes to END."
+  },
+  {
+    "id": "q04",
+    "query": "How does document content-hash deduplication prevent re-embedding identical uploads?",
+    "intent": "trace_logic",
+    "source_type": "code",
+    "expected_files": ["app/services/indexing.py", "app/services/metadata.py"],
+    "expected_symbols": ["index_document", "hash_file", "find_existing_doc_by_hash"],
+    "answerable": true,
+    "reference_answer": "index_document computes the file's SHA-256 hash via hash_file and calls find_existing_doc_by_hash; if a matching row exists in IndexedSource, indexing short-circuits and returns the stored chunk_count and identifier."
+  },
+  {
+    "id": "q05",
+    "query": "How do I use CodeChunker to split Python source code into Documents?",
+    "intent": "explain_usage",
+    "source_type": "code",
+    "expected_files": ["app/rag/chunker.py", "app/rag/parser.py"],
+    "expected_symbols": ["CodeChunker", "CodeParser"],
+    "answerable": true,
+    "reference_answer": "Instantiate CodeChunker and call chunk_code(code, file_path). It delegates to CodeParser.parse using tree-sitter and returns LangChain Documents tagged with source_type='code', file, name, kind, start_line, and end_line."
+  },
+  {
+    "id": "q06",
+    "query": "How are API file uploads validated and processed?",
+    "intent": "explain_usage",
+    "source_type": "code",
+    "expected_files": ["app/api/routes.py"],
+    "expected_symbols": ["index_upload"],
+    "answerable": true,
+    "reference_answer": "POST /api/v1/index/upload checks OPENAI_API_KEY, validates the file extension against SUPPORTED_EXTENSIONS, enforces config.MAX_UPLOAD_BYTES (HTTP 413), sanitizes the filename, writes temporarily to UPLOAD_DIR, calls index_document, and removes the temp file in finally."
+  },
+  {
+    "id": "q07",
+    "query": "Why does hybrid BM25 search stop working after a process restart?",
+    "intent": "identify_bug",
+    "source_type": "code",
+    "expected_files": ["app/rag/vectordb.py"],
+    "expected_symbols": ["VectorStore"],
+    "answerable": true,
+    "reference_answer": "VectorStore._corpus is kept only in memory and is empty after restart; search() and filter_search() fall back to pure Chroma vector similarity_search when _corpus is empty."
+  },
+  {
+    "id": "q08",
+    "query": "Why can multiple distinct document chunks from the same PDF page or Markdown section collide during deduplication?",
+    "intent": "identify_bug",
+    "source_type": "code",
+    "expected_files": ["app/agent/retriever.py"],
+    "expected_symbols": ["_dedup_key"],
+    "answerable": true,
+    "reference_answer": "_dedup_key in app/agent/retriever.py keys doc chunks only on ('doc', doc_id, page, section), without a chunk index, so multiple chunks sharing the same page and section collide."
+  },
+  {
+    "id": "q09",
+    "query": "Summarize the responsibilities of the DocChunker module.",
+    "intent": "summarize_module",
+    "source_type": "code",
+    "expected_files": ["app/rag/doc_chunker.py"],
+    "expected_symbols": ["DocChunker"],
+    "answerable": true,
+    "reference_answer": "DocChunker handles structure-aware chunking for .pdf, .md, .txt, .docx, .xlsx, and .xls files (Markdown headers, PDFMiner boilerplate removal, TXT splitting, docx2txt, and openpyxl TSV sheets), attaching source_type='doc' metadata."
+  },
+  {
+    "id": "q10",
+    "query": "Summarize the SQLAlchemy ORM models used for persistence.",
+    "intent": "summarize_module",
+    "source_type": "code",
+    "expected_files": ["app/db_models.py", "app/db.py"],
+    "expected_symbols": ["IndexedSource", "QueryLog"],
+    "answerable": true,
+    "reference_answer": "app/db_models.py defines IndexedSource (tracks source_type, name, identifier, content_hash, version, chunk_count, indexed_at) and QueryLog (tracks query, rewritten_query, intent, sub_queries, source_type, confidence, iterations, retrieved_candidates, latency_ms, answer_preview, created_at)."
+  },
+  {
+    "id": "q11",
+    "query": "Compare the CrossEncoder reranking path and the LLM reranking fallback path.",
+    "intent": "compare_implementations",
+    "source_type": "code",
+    "expected_files": ["app/agent/reranker.py"],
+    "expected_symbols": ["rerank", "_llm_rerank", "_get_cross_encoder"],
+    "answerable": true,
+    "reference_answer": "Path A uses sentence-transformers CrossEncoder (ms-marco-MiniLM-L-6-v2) locally when installed (~20-50 ms on CPU). Path B (_llm_rerank) prompts the configured OpenAI-compatible LLM to return a JSON array of 0-10 relevance scores as a zero-extra-dependency fallback."
+  },
+  {
+    "id": "q12",
+    "query": "Compare how VectorStore.search differs from VectorStore.filter_search.",
+    "intent": "compare_implementations",
+    "source_type": "code",
+    "expected_files": ["app/rag/vectordb.py"],
+    "expected_symbols": ["VectorStore"],
+    "answerable": true,
+    "reference_answer": "search() runs hybrid BM25 + vector search over the entire corpus and Chroma collection, while filter_search() pre-filters both the in-memory BM25 corpus and the Chroma similarity search metadata filter to a single source_type ('code' or 'doc')."
+  },
+  {
+    "id": "q13",
+    "query": "Which environment variables configure OpenRouter auto-detection and the metadata database URL?",
+    "intent": "find_config",
+    "source_type": "code",
+    "expected_files": ["app/config.py"],
+    "expected_symbols": ["Config"],
+    "answerable": true,
+    "reference_answer": "OPENAI_API_KEY (sk-or- prefix triggers OpenRouter auto-default), OPENAI_BASE_URL, OPENAI_MODEL, OPENAI_EMBEDDING_MODEL, and DATABASE_URL (defaults to sqlite:///./data/codesentinel.db)."
+  },
+  {
+    "id": "q14",
+    "query": "Where is PlannerAgent implemented and what JSON keys does it return?",
+    "intent": "find_definition",
+    "source_type": "code",
+    "expected_files": ["app/agent/planner.py"],
+    "expected_symbols": ["PlannerAgent"],
+    "answerable": true,
+    "reference_answer": "PlannerAgent is in app/agent/planner.py. Its plan() method returns original_query, rewritten_query, sub_queries, hyde_passage, and intent."
+  },
+  {
+    "id": "q15",
+    "query": "Where is Redis semantic caching configured for /api/v1/ask?",
+    "intent": "find_config",
+    "source_type": "code",
+    "expected_files": [],
+    "expected_symbols": [],
+    "answerable": false,
+    "reference_answer": "Insufficient context: CodeSentinel does not implement Redis semantic caching."
+  },
+  {
+    "id": "q16",
+    "query": "How does the Kubernetes Helm chart deploy the Celery background worker?",
+    "intent": "trace_logic",
+    "source_type": "code",
+    "expected_files": [],
+    "expected_symbols": [],
+    "answerable": false,
+    "reference_answer": "Insufficient context: CodeSentinel does not contain a Helm chart or Celery worker."
+  }
+]

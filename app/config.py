@@ -1,0 +1,87 @@
+import os
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+class Config:
+    OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")
+    _raw_base_url: str = os.getenv("OPENAI_BASE_URL", "").strip()
+    OPENAI_BASE_URL: str = (
+        _raw_base_url
+        if _raw_base_url
+        else ("https://openrouter.ai/api/v1" if OPENAI_API_KEY.startswith("sk-or-") else "")
+    )
+    _is_openrouter: bool = "openrouter.ai" in OPENAI_BASE_URL.lower()
+    _raw_model: str = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
+    OPENAI_MODEL: str = (
+        f"openai/{_raw_model}"
+        if _is_openrouter and "/" not in _raw_model
+        else _raw_model
+    )
+    _raw_embed_model: str = os.getenv("OPENAI_EMBEDDING_MODEL", "").strip()
+    OPENAI_EMBEDDING_MODEL: str = (
+        _raw_embed_model
+        if _raw_embed_model
+        else ("openai/text-embedding-3-small" if _is_openrouter else "text-embedding-3-small")
+    )
+    CHROMA_PERSIST_DIR: str = os.getenv(
+        "CHROMA_PERSIST_DIR",
+        os.getenv("CHROMA_PERSIST_DIRECTORY", "./data/chroma"),
+    )
+    CHUNK_SIZE_LINES: int = int(os.getenv("CHUNK_SIZE_LINES", "50"))
+    RETRIEVER_TOP_K: int = int(
+        os.getenv("RETRIEVER_TOP_K", os.getenv("RETRIEVE_TOP_K", "5"))
+    )
+    PLANNER_MAX_TOKENS: int = int(os.getenv("PLANNER_MAX_TOKENS", "2048"))
+    REVIEWER_MAX_TOKENS: int = int(os.getenv("REVIEWER_MAX_TOKENS", "4096"))
+
+    # Document chunking
+    DOC_CHUNK_SIZE: int = int(os.getenv("DOC_CHUNK_SIZE", "1000"))
+    DOC_CHUNK_OVERLAP: int = int(os.getenv("DOC_CHUNK_OVERLAP", "100"))
+
+    # Hybrid search weights
+    VECTOR_WEIGHT: float = float(os.getenv("VECTOR_WEIGHT", "0.6"))
+    BM25_WEIGHT: float = float(os.getenv("BM25_WEIGHT", "0.4"))
+
+    # File Upload
+    UPLOAD_DIR: str = os.getenv("UPLOAD_DIR", "./data/uploads")
+    # Max upload size in bytes (default 50 MB)
+    MAX_UPLOAD_BYTES: int = int(
+        os.getenv("MAX_UPLOAD_BYTES", os.getenv("MAX_UPLOAD_SIZE", str(50 * 1024 * 1024)))
+    )
+
+    # Retrieval: fetch a larger pool for the reranker to re-order
+    RETRIEVER_FETCH_K: int=int(os.getenv("RETRIEVER_FETCH_K", "20"))
+    # Reranker: how many chunks survive after reranking
+    RERANKER_TOP_K: int=int(os.getenv("RERANKER_TOP_K", "5"))
+
+    # Context fusion: max characters per chunk in the review prompt
+    MAX_CHARS_PER_CHUNK: int=int(os.getenv("MAX_CHARS_PER_CHUNK", "1200"))
+    # Feedback loop: max retrieval iterations before forcing END
+    MAX_RAG_ITERATIONS: int=int(os.getenv("MAX_RAG_ITERATIONS", "2"))
+
+    DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///./data/codesentinel.db")
+    # Intent-adaptive retrieval: when False, every query uses the global
+    INTENT_ROUTING_ENABLED: bool = os.getenv("INTENT_ROUTING_ENABLED", "true").lower() == "true"
+
+    # Layer 4 — Read-only agent tools (Phase 1 & 2)
+    TOOLS_ENABLED: bool = os.getenv("TOOLS_ENABLED", "true").lower() == "true"
+    MAX_TOOL_CALLS: int = int(os.getenv("MAX_TOOL_CALLS", "4"))
+    TOOL_MAX_READ_LINES: int = int(os.getenv("TOOL_MAX_READ_LINES", "200"))
+    TOOL_MAX_GREP_MATCHES: int = int(os.getenv("TOOL_MAX_GREP_MATCHES", "30"))
+    TOOL_MAX_OUTPUT_CHARS: int = int(os.getenv("TOOL_MAX_OUTPUT_CHARS", "4000"))
+
+    # Layer 6 — Guardrails (input checks, secret redaction, context budget, citation check)
+    GUARDRAILS_ENABLED: bool = os.getenv("GUARDRAILS_ENABLED", "true").lower() == "true"
+    MAX_QUERY_CHARS: int = int(os.getenv("MAX_QUERY_CHARS", "2000"))
+    MAX_TOTAL_CONTEXT_CHARS: int = int(os.getenv("MAX_TOTAL_CONTEXT_CHARS", "12000"))
+    PROMPT_INJECTION_ACTION: str = os.getenv("PROMPT_INJECTION_ACTION", "block").strip().lower()
+    REDACT_SECRETS_ENABLED: bool = os.getenv("REDACT_SECRETS_ENABLED", "true").lower() == "true"
+    VERIFY_CITATIONS_ENABLED: bool = os.getenv("VERIFY_CITATIONS_ENABLED", "true").lower() == "true"
+
+    # Layer 8 — Observability (structured logging, tracing status, metrics)
+    LOG_FORMAT: str = os.getenv("LOG_FORMAT", "text").strip().lower()
+    LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO").strip().upper()
+
+config = Config()

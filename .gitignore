@@ -1,0 +1,16 @@
+.venv/
+venv/
+__pycache__/
+*.pyc
+.env
+data/
+.pytest_cache/
+.ruff_cache/
+eval_workdir/
+*.egg-info/
+build/
+dist/
+.DS_Store
+.idea/
+.vscode/
+DEVLOG.md
