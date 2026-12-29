@@ -1,0 +1,787 @@
+[
+  {
+    "id": "q01",
+    "query": "Where is get_retrieval_params defined?",
+    "intent": "find_definition",
+    "source_type": "code",
+    "expected_files": [
+      "app/agent/intent_routing.py"
+    ],
+    "expected_symbols": [
+      "get_retrieval_params"
+    ],
+    "answerable": true,
+    "reference_answer": "get_retrieval_params is defined in app/agent/intent_routing.py and returns a RetrievalParams namedtuple from _INTENT_TABLE or _DEFAULT when intent routing is disabled or the intent is unknown."
+  },
+  {
+    "id": "q02",
+    "query": "Where is the MAX_RAG_ITERATIONS config option defined and what is its default?",
+    "intent": "find_config",
+    "source_type": "code",
+    "expected_files": [
+      "app/config.py"
+    ],
+    "expected_symbols": [
+      "Config"
+    ],
+    "answerable": true,
+    "reference_answer": "MAX_RAG_ITERATIONS is defined on Config in app/config.py with a default of 2."
+  },
+  {
+    "id": "q03",
+    "query": "How does the LangGraph feedback loop decide whether to retrieve again or end?",
+    "intent": "trace_logic",
+    "source_type": "code",
+    "expected_files": [
+      "app/agent/graph.py",
+      "app/agent/reviewer.py"
+    ],
+    "expected_symbols": [
+      "_should_loop",
+      "review_node"
+    ],
+    "answerable": true,
+    "reference_answer": "_should_loop in app/agent/graph.py loops back to retrieve only when confidence is not 'high', followup_queries is non-empty, and iteration < config.MAX_RAG_ITERATIONS; otherwise it routes to END."
+  },
+  {
+    "id": "q04",
+    "query": "How does document content-hash deduplication prevent re-embedding identical uploads?",
+    "intent": "trace_logic",
+    "source_type": "code",
+    "expected_files": [
+      "app/services/indexing.py",
+      "app/services/metadata.py"
+    ],
+    "expected_symbols": [
+      "index_document",
+      "hash_file",
+      "find_existing_doc_by_hash"
+    ],
+    "answerable": true,
+    "reference_answer": "index_document computes the file's SHA-256 hash via hash_file and calls find_existing_doc_by_hash; if a matching row exists in IndexedSource, indexing short-circuits and returns the stored chunk_count and identifier."
+  },
+  {
+    "id": "q05",
+    "query": "How do I use CodeChunker to split Python source code into Documents?",
+    "intent": "explain_usage",
+    "source_type": "code",
+    "expected_files": [
+      "app/rag/chunker.py",
+      "app/rag/parser.py"
+    ],
+    "expected_symbols": [
+      "CodeChunker",
+      "CodeParser"
+    ],
+    "answerable": true,
+    "reference_answer": "Instantiate CodeChunker and call chunk_code(code, file_path). It delegates to CodeParser.parse using tree-sitter and returns LangChain Documents tagged with source_type='code', file, name, kind, start_line, and end_line."
+  },
+  {
+    "id": "q06",
+    "query": "How are API file uploads validated and processed?",
+    "intent": "explain_usage",
+    "source_type": "code",
+    "expected_files": [
+      "app/api/routes.py"
+    ],
+    "expected_symbols": [
+      "index_upload"
+    ],
+    "answerable": true,
+    "reference_answer": "POST /api/v1/index/upload checks OPENAI_API_KEY, validates the file extension against SUPPORTED_EXTENSIONS, enforces config.MAX_UPLOAD_BYTES (HTTP 413), sanitizes the filename, writes temporarily to UPLOAD_DIR, calls index_document, and removes the temp file in finally."
+  },
+  {
+    "id": "q07",
+    "query": "Why does hybrid BM25 search stop working after a process restart?",
+    "intent": "identify_bug",
+    "source_type": "code",
+    "expected_files": [
+      "app/rag/vectordb.py"
+    ],
+    "expected_symbols": [
+      "VectorStore"
+    ],
+    "answerable": true,
+    "reference_answer": "VectorStore._corpus is kept only in memory and is empty after restart; search() and filter_search() fall back to pure Chroma vector similarity_search when _corpus is empty."
+  },
+  {
+    "id": "q08",
+    "query": "Why can multiple distinct document chunks from the same PDF page or Markdown section collide during deduplication?",
+    "intent": "identify_bug",
+    "source_type": "code",
+    "expected_files": [
+      "app/agent/retriever.py"
+    ],
+    "expected_symbols": [
+      "_dedup_key"
+    ],
+    "answerable": true,
+    "reference_answer": "_dedup_key in app/agent/retriever.py keys doc chunks only on ('doc', doc_id, page, section), without a chunk index, so multiple chunks sharing the same page and section collide."
+  },
+  {
+    "id": "q09",
+    "query": "Summarize the responsibilities of the DocChunker module.",
+    "intent": "summarize_module",
+    "source_type": "code",
+    "expected_files": [
+      "app/rag/doc_chunker.py"
+    ],
+    "expected_symbols": [
+      "DocChunker"
+    ],
+    "answerable": true,
+    "reference_answer": "DocChunker handles structure-aware chunking for .pdf, .md, .txt, .docx, .xlsx, and .xls files (Markdown headers, PDFMiner boilerplate removal, TXT splitting, docx2txt, and openpyxl TSV sheets), attaching source_type='doc' metadata."
+  },
+  {
+    "id": "q10",
+    "query": "Summarize the SQLAlchemy ORM models used for persistence.",
+    "intent": "summarize_module",
+    "source_type": "code",
+    "expected_files": [
+      "app/db_models.py",
+      "app/db.py"
+    ],
+    "expected_symbols": [
+      "IndexedSource",
+      "QueryLog"
+    ],
+    "answerable": true,
+    "reference_answer": "app/db_models.py defines IndexedSource (tracks source_type, name, identifier, content_hash, version, chunk_count, indexed_at) and QueryLog (tracks query, rewritten_query, intent, sub_queries, source_type, confidence, iterations, retrieved_candidates, latency_ms, answer_preview, created_at)."
+  },
+  {
+    "id": "q11",
+    "query": "Compare the CrossEncoder reranking path and the LLM reranking fallback path.",
+    "intent": "compare_implementations",
+    "source_type": "code",
+    "expected_files": [
+      "app/agent/reranker.py"
+    ],
+    "expected_symbols": [
+      "rerank",
+      "_llm_rerank",
+      "_get_cross_encoder"
+    ],
+    "answerable": true,
+    "reference_answer": "Path A uses sentence-transformers CrossEncoder (ms-marco-MiniLM-L-6-v2) locally when installed (~20-50 ms on CPU). Path B (_llm_rerank) prompts the configured OpenAI-compatible LLM to return a JSON array of 0-10 relevance scores as a zero-extra-dependency fallback."
+  },
+  {
+    "id": "q12",
+    "query": "Compare how VectorStore.search differs from VectorStore.filter_search.",
+    "intent": "compare_implementations",
+    "source_type": "code",
+    "expected_files": [
+      "app/rag/vectordb.py"
+    ],
+    "expected_symbols": [
+      "VectorStore"
+    ],
+    "answerable": true,
+    "reference_answer": "search() runs hybrid BM25 + vector search over the entire corpus and Chroma collection, while filter_search() pre-filters both the in-memory BM25 corpus and the Chroma similarity search metadata filter to a single source_type ('code' or 'doc')."
+  },
+  {
+    "id": "q13",
+    "query": "Which environment variables configure OpenRouter auto-detection and the metadata database URL?",
+    "intent": "find_config",
+    "source_type": "code",
+    "expected_files": [
+      "app/config.py"
+    ],
+    "expected_symbols": [
+      "Config"
+    ],
+    "answerable": true,
+    "reference_answer": "OPENAI_API_KEY (sk-or- prefix triggers OpenRouter auto-default), OPENAI_BASE_URL, OPENAI_MODEL, OPENAI_EMBEDDING_MODEL, and DATABASE_URL (defaults to sqlite:///./data/codesentinel.db)."
+  },
+  {
+    "id": "q14",
+    "query": "Where is PlannerAgent implemented and what JSON keys does it return?",
+    "intent": "find_definition",
+    "source_type": "code",
+    "expected_files": [
+      "app/agent/planner.py"
+    ],
+    "expected_symbols": [
+      "PlannerAgent"
+    ],
+    "answerable": true,
+    "reference_answer": "PlannerAgent is in app/agent/planner.py. Its plan() method returns original_query, rewritten_query, sub_queries, hyde_passage, and intent."
+  },
+  {
+    "id": "q15",
+    "query": "Where is Redis semantic caching configured for /api/v1/ask?",
+    "intent": "find_config",
+    "source_type": "code",
+    "expected_files": [],
+    "expected_symbols": [],
+    "answerable": false,
+    "reference_answer": "Insufficient context: CodeSentinel does not implement Redis semantic caching."
+  },
+  {
+    "id": "q16",
+    "query": "How does the Kubernetes Helm chart deploy the Celery background worker?",
+    "intent": "trace_logic",
+    "source_type": "code",
+    "expected_files": [],
+    "expected_symbols": [],
+    "answerable": false,
+    "reference_answer": "Insufficient context: CodeSentinel does not contain a Helm chart or Celery worker."
+  },
+  {
+    "id": "q17",
+    "query": "Where is the POST /ask FastAPI endpoint function ask implemented?",
+    "intent": "find_definition",
+    "source_type": "code",
+    "expected_files": [
+      "app/api/routes.py"
+    ],
+    "expected_symbols": [
+      "ask"
+    ],
+    "answerable": true,
+    "reference_answer": "ask() is defined in app/api/routes.py decorated with @router.post('/ask')."
+  },
+  {
+    "id": "q18",
+    "query": "Where is the grep_codebase LangChain tool defined?",
+    "intent": "find_definition",
+    "source_type": "code",
+    "expected_files": [
+      "app/agent/tools.py"
+    ],
+    "expected_symbols": [
+      "grep_codebase"
+    ],
+    "answerable": true,
+    "reference_answer": "grep_codebase is defined in app/agent/tools.py decorated with @tool(args_schema=GrepCodebaseArgs)."
+  },
+  {
+    "id": "q19",
+    "query": "Where is the FastAPI lifespan context manager defined?",
+    "intent": "find_definition",
+    "source_type": "code",
+    "expected_files": [
+      "app/main.py"
+    ],
+    "expected_symbols": [
+      "lifespan"
+    ],
+    "answerable": true,
+    "reference_answer": "lifespan is defined in app/main.py decorated with @asynccontextmanager; it configures logging and calls init_db()."
+  },
+  {
+    "id": "q20",
+    "query": "Where is the RequestTrace dataclass defined?",
+    "intent": "find_definition",
+    "source_type": "code",
+    "expected_files": [
+      "app/observability.py"
+    ],
+    "expected_symbols": [
+      "RequestTrace"
+    ],
+    "answerable": true,
+    "reference_answer": "RequestTrace is a @dataclass defined in app/observability.py tracking request_id, model, token counts, cost, llm_calls, and stage_timings_ms."
+  },
+  {
+    "id": "q21",
+    "query": "Where is the load_prompt function cached with lru_cache?",
+    "intent": "find_definition",
+    "source_type": "code",
+    "expected_files": [
+      "app/prompts/registry.py"
+    ],
+    "expected_symbols": [
+      "load_prompt"
+    ],
+    "answerable": true,
+    "reference_answer": "load_prompt is defined in app/prompts/registry.py decorated with @lru_cache(maxsize=None) and returns a PromptTemplate."
+  },
+  {
+    "id": "q22",
+    "query": "Where is the query_excel_sheet tool defined?",
+    "intent": "find_definition",
+    "source_type": "code",
+    "expected_files": [
+      "app/agent/tools_phase2.py"
+    ],
+    "expected_symbols": [
+      "query_excel_sheet"
+    ],
+    "answerable": true,
+    "reference_answer": "query_excel_sheet is defined in app/agent/tools_phase2.py decorated with @tool(args_schema=QueryExcelSheetArgs)."
+  },
+  {
+    "id": "q23",
+    "query": "Which directories are listed in SKIP_DIR_NAMES when scanning a repo?",
+    "intent": "find_config",
+    "source_type": "code",
+    "expected_files": [
+      "app/services/repo_loader.py"
+    ],
+    "expected_symbols": [
+      "SKIP_DIR_NAMES"
+    ],
+    "answerable": true,
+    "reference_answer": "SKIP_DIR_NAMES in app/services/repo_loader.py skips 15 directories including .git, .hg, .svn, __pycache__, .venv, venv, env, node_modules, .tox, .mypy_cache, .pytest_cache, dist, build, .eggs, and site-packages."
+  },
+  {
+    "id": "q24",
+    "query": "What is MAX_FILE_BYTES in repo_loader.py?",
+    "intent": "find_config",
+    "source_type": "code",
+    "expected_files": [
+      "app/services/repo_loader.py"
+    ],
+    "expected_symbols": [
+      "MAX_FILE_BYTES"
+    ],
+    "answerable": true,
+    "reference_answer": "MAX_FILE_BYTES is set to 500_000 (500 KB) in app/services/repo_loader.py."
+  },
+  {
+    "id": "q25",
+    "query": "What BM25 and vector weights are configured in _INTENT_TABLE for find_config and trace_logic?",
+    "intent": "find_config",
+    "source_type": "code",
+    "expected_files": [
+      "app/agent/intent_routing.py"
+    ],
+    "expected_symbols": [
+      "_INTENT_TABLE"
+    ],
+    "answerable": true,
+    "reference_answer": "In _INTENT_TABLE (app/agent/intent_routing.py), find_config uses (0.70, 0.30, 1.0) and trace_logic uses (0.30, 0.70, 1.5)."
+  },
+  {
+    "id": "q26",
+    "query": "What version numbers are assigned in PROMPT_VERSIONS?",
+    "intent": "find_config",
+    "source_type": "code",
+    "expected_files": [
+      "app/prompts/registry.py"
+    ],
+    "expected_symbols": [
+      "PROMPT_VERSIONS"
+    ],
+    "answerable": true,
+    "reference_answer": "PROMPT_VERSIONS in app/prompts/registry.py sets planner=2.0.0, reviewer=2.0.0, reranker=2.0.0, and researcher=1.1.0."
+  },
+  {
+    "id": "q27",
+    "query": "What model pricing rates are defined in MODEL_PRICING_PER_1M?",
+    "intent": "find_config",
+    "source_type": "code",
+    "expected_files": [
+      "app/observability.py"
+    ],
+    "expected_symbols": [
+      "MODEL_PRICING_PER_1M"
+    ],
+    "answerable": true,
+    "reference_answer": "MODEL_PRICING_PER_1M in app/observability.py stores per-1M (input, output) USD rates for gpt-4o-mini, gpt-4o, gpt-4.1-mini, gpt-4.1-nano, gpt-4.1, gpt-3.5-turbo, claude-3-5-haiku, and claude-3-5-sonnet."
+  },
+  {
+    "id": "q28",
+    "query": "Which file extensions are included in SUPPORTED_EXTENSIONS for document indexing?",
+    "intent": "find_config",
+    "source_type": "code",
+    "expected_files": [
+      "app/rag/doc_chunker.py"
+    ],
+    "expected_symbols": [
+      "SUPPORTED_EXTENSIONS"
+    ],
+    "answerable": true,
+    "reference_answer": "SUPPORTED_EXTENSIONS in app/rag/doc_chunker.py includes .pdf, .md, .txt, .docx, .xlsx, and .xls."
+  },
+  {
+    "id": "q29",
+    "query": "What prompt-injection rule names exist in _INJECTION_PATTERNS?",
+    "intent": "find_config",
+    "source_type": "code",
+    "expected_files": [
+      "app/guardrails.py"
+    ],
+    "expected_symbols": [
+      "_INJECTION_PATTERNS"
+    ],
+    "answerable": true,
+    "reference_answer": "_INJECTION_PATTERNS in app/guardrails.py defines ignore_instructions, reveal_system_prompt, role_hijack, and delimiter_spoof."
+  },
+  {
+    "id": "q30",
+    "query": "What credential types are matched by _SECRET_PATTERNS?",
+    "intent": "find_config",
+    "source_type": "code",
+    "expected_files": [
+      "app/guardrails.py"
+    ],
+    "expected_symbols": [
+      "_SECRET_PATTERNS"
+    ],
+    "answerable": true,
+    "reference_answer": "_SECRET_PATTERNS in app/guardrails.py matches private_key, openai_key, aws_access_key, github_token, slack_token, google_api_key, and jwt."
+  },
+  {
+    "id": "q31",
+    "query": "How does verify_citations decide whether to downgrade confidence from high to medium?",
+    "intent": "trace_logic",
+    "source_type": "code",
+    "expected_files": [
+      "app/guardrails.py",
+      "app/agent/graph.py"
+    ],
+    "expected_symbols": [
+      "verify_citations",
+      "review_node"
+    ],
+    "answerable": true,
+    "reference_answer": "verify_citations checks backticked file and line citations against retrieved chunk metadata; review_node downgrades confidence from high to medium when has_unverified is True and no tool_ctx is present."
+  },
+  {
+    "id": "q32",
+    "query": "How does ResearchAgent enforce MAX_TOOL_CALLS during follow-up iterations?",
+    "intent": "trace_logic",
+    "source_type": "code",
+    "expected_files": [
+      "app/agent/researcher.py"
+    ],
+    "expected_symbols": [
+      "ResearchAgent"
+    ],
+    "answerable": true,
+    "reference_answer": "ResearchAgent.research loops while calls_used < budget (default config.MAX_TOOL_CALLS), stops if no tool_calls are returned or budget is hit, wraps outputs in <tool_result>, and fails soft on exceptions."
+  },
+  {
+    "id": "q33",
+    "query": "How is X-Request-ID propagated across FastAPI requests and structured logs?",
+    "intent": "trace_logic",
+    "source_type": "code",
+    "expected_files": [
+      "app/main.py",
+      "app/observability.py"
+    ],
+    "expected_symbols": [
+      "request_id_middleware",
+      "StructuredLogFormatter"
+    ],
+    "answerable": true,
+    "reference_answer": "request_id_middleware calls set_request_id using the incoming header or a generated 16-hex UUID stored in a ContextVar, echoes X-Request-ID on the response, and resets it in finally; StructuredLogFormatter reads get_request_id()."
+  },
+  {
+    "id": "q34",
+    "query": "How does init_db migrate pre-existing query_logs tables with Layer 8 telemetry columns?",
+    "intent": "trace_logic",
+    "source_type": "code",
+    "expected_files": [
+      "app/db.py"
+    ],
+    "expected_symbols": [
+      "_ensure_query_log_columns",
+      "init_db"
+    ],
+    "answerable": true,
+    "reference_answer": "_ensure_query_log_columns inspects existing query_logs columns and runs ALTER TABLE ADD COLUMN for any missing columns in _QUERY_LOG_EXTRA_COLUMNS."
+  },
+  {
+    "id": "q35",
+    "query": "How does _resolve_safe_path block directory traversal and symlink escapes?",
+    "intent": "trace_logic",
+    "source_type": "code",
+    "expected_files": [
+      "app/agent/tools.py"
+    ],
+    "expected_symbols": [
+      "_resolve_safe_path"
+    ],
+    "answerable": true,
+    "reference_answer": "_resolve_safe_path rejects empty paths and null bytes, resolves both repo_root and candidate with os.path.realpath, and verifies os.path.commonpath([real_root, real_target]) == real_root."
+  },
+  {
+    "id": "q36",
+    "query": "How does get_observability_summary compute P95 latency and breakdowns from QueryLog?",
+    "intent": "trace_logic",
+    "source_type": "code",
+    "expected_files": [
+      "app/services/metadata.py"
+    ],
+    "expected_symbols": [
+      "get_observability_summary"
+    ],
+    "answerable": true,
+    "reference_answer": "get_observability_summary loads QueryLog rows, sorts non-null latencies to pick index round(0.95 * (n - 1)), sums tokens and cost, and counts confidence and intent breakdowns."
+  },
+  {
+    "id": "q37",
+    "query": "How does wrap_untrusted protect XML delimiter tags inside prompts?",
+    "intent": "explain_usage",
+    "source_type": "code",
+    "expected_files": [
+      "app/prompts/registry.py"
+    ],
+    "expected_symbols": [
+      "wrap_untrusted",
+      "build_messages"
+    ],
+    "answerable": true,
+    "reference_answer": "wrap_untrusted regex-escapes embedded opening or closing tags matching the delimiter name to &lt; and wraps the payload in <tag>...</tag> for use inside HumanMessage."
+  },
+  {
+    "id": "q38",
+    "query": "How does DocChunker filter boilerplate lines from PDF pages?",
+    "intent": "explain_usage",
+    "source_type": "code",
+    "expected_files": [
+      "app/rag/doc_chunker.py"
+    ],
+    "expected_symbols": [
+      "_is_boilerplate",
+      "DocChunker"
+    ],
+    "answerable": true,
+    "reference_answer": "_is_boilerplate drops numeric-only lines, 'page N' lines, and lines containing www., http://, https://, \u00a9, copyright, or all rights reserved."
+  },
+  {
+    "id": "q39",
+    "query": "How does ContextBuilder format headers for code chunks versus document chunks?",
+    "intent": "explain_usage",
+    "source_type": "code",
+    "expected_files": [
+      "app/agent/context_builder.py"
+    ],
+    "expected_symbols": [
+      "build_context",
+      "_format_header"
+    ],
+    "answerable": true,
+    "reference_answer": "_format_header formats doc chunks as '[rank] filename | page N | \u00a7\"section\"' and code chunks as '[rank] file | kind: name | lines start\u2013end', truncating content at MAX_CHARS_PER_CHUNK."
+  },
+  {
+    "id": "q40",
+    "query": "How does MetricsRegistry expose counters and gauges for Prometheus scraping?",
+    "intent": "explain_usage",
+    "source_type": "code",
+    "expected_files": [
+      "app/observability.py",
+      "app/api/routes.py"
+    ],
+    "expected_symbols": [
+      "MetricsRegistry",
+      "prometheus_metrics"
+    ],
+    "answerable": true,
+    "reference_answer": "MetricsRegistry keeps thread-safe counters guarded by threading.Lock and renders Prometheus text format 0.0.4 via render_prometheus(), served at GET /api/v1/metrics."
+  },
+  {
+    "id": "q41",
+    "query": "Why does indexing a code repository with reset=True wipe uploaded documents too?",
+    "intent": "identify_bug",
+    "source_type": "code",
+    "expected_files": [
+      "app/services/indexing.py",
+      "app/rag/vectordb.py"
+    ],
+    "expected_symbols": [
+      "index_code_repository",
+      "VectorStore"
+    ],
+    "answerable": true,
+    "reference_answer": "index_code_repository calls store.reset(), which deletes the entire 'codebase' Chroma collection instead of deleting only source_type='code' records."
+  },
+  {
+    "id": "q42",
+    "query": "Why can the LLM reranker truncate its JSON score array on large candidate pools?",
+    "intent": "identify_bug",
+    "source_type": "code",
+    "expected_files": [
+      "app/agent/reranker.py"
+    ],
+    "expected_symbols": [
+      "_llm_rerank"
+    ],
+    "answerable": true,
+    "reference_answer": "_llm_rerank hardcodes max_tokens=200 regardless of how many candidate documents are sent, risking truncated JSON and fallback to un-reranked order."
+  },
+  {
+    "id": "q43",
+    "query": "Why does CodeParser miss FastAPI route handlers or @tool functions in Python files?",
+    "intent": "identify_bug",
+    "source_type": "code",
+    "expected_files": [
+      "app/rag/parser.py"
+    ],
+    "expected_symbols": [
+      "CodeParser"
+    ],
+    "answerable": true,
+    "reference_answer": "CodeParser.parse only inspects root children of type function_definition and class_definition, skipping tree-sitter decorated_definition nodes."
+  },
+  {
+    "id": "q44",
+    "query": "Why does grep_codebase risk catastrophic backtracking (ReDoS) on regex queries?",
+    "intent": "identify_bug",
+    "source_type": "code",
+    "expected_files": [
+      "app/agent/tools.py"
+    ],
+    "expected_symbols": [
+      "grep_codebase"
+    ],
+    "answerable": true,
+    "reference_answer": "grep_codebase uses stdlib re.compile/search with no timeout; catching re.error only catches invalid syntax, not slow backtracking."
+  },
+  {
+    "id": "q45",
+    "query": "Summarize what app/guardrails.py enforces across the query lifecycle.",
+    "intent": "summarize_module",
+    "source_type": "code",
+    "expected_files": [
+      "app/guardrails.py"
+    ],
+    "expected_symbols": [
+      "check_query_input",
+      "redact_secrets",
+      "cap_context_budget",
+      "verify_citations"
+    ],
+    "answerable": true,
+    "reference_answer": "app/guardrails.py provides input length/blank/prompt-injection checks, regex secret redaction for 7 credential types, total context character capping, and citation verification against retrieved metadata."
+  },
+  {
+    "id": "q46",
+    "query": "Summarize the Phase 2 read-only tools in app/agent/tools_phase2.py.",
+    "intent": "summarize_module",
+    "source_type": "code",
+    "expected_files": [
+      "app/agent/tools_phase2.py"
+    ],
+    "expected_symbols": [
+      "get_phase2_tools",
+      "get_file_outline",
+      "find_callers",
+      "find_imports",
+      "list_doc_sections",
+      "read_doc_section",
+      "query_excel_sheet"
+    ],
+    "answerable": true,
+    "reference_answer": "tools_phase2.py adds 3 Python AST repo tools (get_file_outline, find_callers, find_imports) and 3 Chroma-backed document inspection tools (list_doc_sections, read_doc_section, query_excel_sheet)."
+  },
+  {
+    "id": "q47",
+    "query": "Compare hash_file and hash_repo_fingerprint in app/services/metadata.py.",
+    "intent": "compare_implementations",
+    "source_type": "code",
+    "expected_files": [
+      "app/services/metadata.py"
+    ],
+    "expected_symbols": [
+      "hash_file",
+      "hash_repo_fingerprint"
+    ],
+    "answerable": true,
+    "reference_answer": "hash_file streams every byte of a single document through SHA-256 for exact dedup, whereas hash_repo_fingerprint hashes sorted (relative_path, size, int(mtime)) tuples for fast repo change detection."
+  },
+  {
+    "id": "q48",
+    "query": "Compare how check_query_input behaves when PROMPT_INJECTION_ACTION is block versus warn.",
+    "intent": "compare_implementations",
+    "source_type": "code",
+    "expected_files": [
+      "app/guardrails.py"
+    ],
+    "expected_symbols": [
+      "check_query_input"
+    ],
+    "answerable": true,
+    "reference_answer": "When PROMPT_INJECTION_ACTION is 'block' (default), matched rules return ok=False with HTTP 400; when 'warn', it returns ok=True with warned=True and logs the matched rules."
+  },
+  {
+    "id": "q49",
+    "query": "According to README.md, how do you start CodeSentinel using Docker Compose and which ports are exposed?",
+    "intent": "explain_usage",
+    "source_type": "doc",
+    "expected_files": [
+      "README.md"
+    ],
+    "expected_sections": [
+      "Quickstart > Option 1: Docker Compose (Recommended)"
+    ],
+    "answerable": true,
+    "reference_answer": "Copy .env.example to .env, add OPENAI_API_KEY, and run docker compose up --build. FastAPI docs run on port 8000 and Streamlit UI on port 8501."
+  },
+  {
+    "id": "q50",
+    "query": "What trade-off does README.md cite for using an intent lookup table instead of a learned router?",
+    "intent": "explain_usage",
+    "source_type": "doc",
+    "expected_files": [
+      "README.md"
+    ],
+    "expected_sections": [
+      "Design Decisions & Trade-offs"
+    ],
+    "answerable": true,
+    "reference_answer": "README.md explains the explicit lookup table lets retrieval shifts be reasoned about, tuned from ablation results, and rolled back cleanly via INTENT_ROUTING_ENABLED=false."
+  },
+  {
+    "id": "q51",
+    "query": "Where is OAuth2 user login and RBAC role management implemented?",
+    "intent": "find_definition",
+    "source_type": "code",
+    "expected_files": [],
+    "expected_symbols": [],
+    "answerable": false,
+    "reference_answer": "Insufficient context: CodeSentinel does not implement OAuth2 login or RBAC."
+  },
+  {
+    "id": "q52",
+    "query": "How does the Rust tree-sitter parser extract traits and impl blocks?",
+    "intent": "trace_logic",
+    "source_type": "code",
+    "expected_files": [],
+    "expected_symbols": [],
+    "answerable": false,
+    "reference_answer": "Insufficient context: CodeSentinel only configures tree-sitter-python, not Rust."
+  },
+  {
+    "id": "q53",
+    "query": "Where is the GraphQL subscription resolver for streaming answers defined?",
+    "intent": "find_definition",
+    "source_type": "code",
+    "expected_files": [],
+    "expected_symbols": [],
+    "answerable": false,
+    "reference_answer": "Insufficient context: CodeSentinel exposes REST endpoints via FastAPI, not GraphQL subscriptions."
+  },
+  {
+    "id": "q54",
+    "query": "How does DocChunker run Tesseract OCR on scanned PDF images?",
+    "intent": "explain_usage",
+    "source_type": "code",
+    "expected_files": [],
+    "expected_symbols": [],
+    "answerable": false,
+    "reference_answer": "Insufficient context: CodeSentinel uses PDFMiner/PyPDF text extraction and does not implement Tesseract OCR."
+  },
+  {
+    "id": "q55",
+    "query": "Which environment variable configures the Slack webhook URL for guardrail alerts?",
+    "intent": "find_config",
+    "source_type": "code",
+    "expected_files": [],
+    "expected_symbols": [],
+    "answerable": false,
+    "reference_answer": "Insufficient context: CodeSentinel has no Slack webhook alerting integration."
+  },
+  {
+    "id": "q56",
+    "query": "Where is the pgvector HNSW index migration script located?",
+    "intent": "find_config",
+    "source_type": "code",
+    "expected_files": [],
+    "expected_symbols": [],
+    "answerable": false,
+    "reference_answer": "Insufficient context: CodeSentinel uses ChromaDB for vector storage, not pgvector."
+  }
+]

@@ -1,0 +1,264 @@
+[
+  {
+    "id": "q04",
+    "query": "How does document content-hash deduplication prevent re-embedding identical uploads?",
+    "intent": "trace_logic",
+    "source_type": "code",
+    "expected_files": [
+      "app/services/indexing.py",
+      "app/services/metadata.py"
+    ],
+    "expected_symbols": [
+      "index_document",
+      "hash_file",
+      "find_existing_doc_by_hash"
+    ],
+    "answerable": true,
+    "reference_answer": "index_document computes the file's SHA-256 hash via hash_file and calls find_existing_doc_by_hash; if a matching row exists in IndexedSource, indexing short-circuits and returns the stored chunk_count and identifier."
+  },
+  {
+    "id": "q06",
+    "query": "How are API file uploads validated and processed?",
+    "intent": "explain_usage",
+    "source_type": "code",
+    "expected_files": [
+      "app/api/routes.py"
+    ],
+    "expected_symbols": [
+      "index_upload"
+    ],
+    "answerable": true,
+    "reference_answer": "POST /api/v1/index/upload checks OPENAI_API_KEY, validates the file extension against SUPPORTED_EXTENSIONS, enforces config.MAX_UPLOAD_BYTES (HTTP 413), sanitizes the filename, writes temporarily to UPLOAD_DIR, calls index_document, and removes the temp file in finally."
+  },
+  {
+    "id": "q08",
+    "query": "Why can multiple distinct document chunks from the same PDF page or Markdown section collide during deduplication?",
+    "intent": "identify_bug",
+    "source_type": "code",
+    "expected_files": [
+      "app/agent/retriever.py"
+    ],
+    "expected_symbols": [
+      "_dedup_key"
+    ],
+    "answerable": true,
+    "reference_answer": "_dedup_key in app/agent/retriever.py keys doc chunks only on ('doc', doc_id, page, section), without a chunk index, so multiple chunks sharing the same page and section collide."
+  },
+  {
+    "id": "q10",
+    "query": "Summarize the SQLAlchemy ORM models used for persistence.",
+    "intent": "summarize_module",
+    "source_type": "code",
+    "expected_files": [
+      "app/db_models.py",
+      "app/db.py"
+    ],
+    "expected_symbols": [
+      "IndexedSource",
+      "QueryLog"
+    ],
+    "answerable": true,
+    "reference_answer": "app/db_models.py defines IndexedSource (tracks source_type, name, identifier, content_hash, version, chunk_count, indexed_at) and QueryLog (tracks query, rewritten_query, intent, sub_queries, source_type, confidence, iterations, retrieved_candidates, latency_ms, answer_preview, created_at)."
+  },
+  {
+    "id": "q12",
+    "query": "Compare how VectorStore.search differs from VectorStore.filter_search.",
+    "intent": "compare_implementations",
+    "source_type": "code",
+    "expected_files": [
+      "app/rag/vectordb.py"
+    ],
+    "expected_symbols": [
+      "VectorStore"
+    ],
+    "answerable": true,
+    "reference_answer": "search() runs hybrid BM25 + vector search over the entire corpus and Chroma collection, while filter_search() pre-filters both the in-memory BM25 corpus and the Chroma similarity search metadata filter to a single source_type ('code' or 'doc')."
+  },
+  {
+    "id": "q13",
+    "query": "Which environment variables configure OpenRouter auto-detection and the metadata database URL?",
+    "intent": "find_config",
+    "source_type": "code",
+    "expected_files": [
+      "app/config.py"
+    ],
+    "expected_symbols": [
+      "Config"
+    ],
+    "answerable": true,
+    "reference_answer": "OPENAI_API_KEY (sk-or- prefix triggers OpenRouter auto-default), OPENAI_BASE_URL, OPENAI_MODEL, OPENAI_EMBEDDING_MODEL, and DATABASE_URL (defaults to sqlite:///./data/codesentinel.db)."
+  },
+  {
+    "id": "q14",
+    "query": "Where is PlannerAgent implemented and what JSON keys does it return?",
+    "intent": "find_definition",
+    "source_type": "code",
+    "expected_files": [
+      "app/agent/planner.py"
+    ],
+    "expected_symbols": [
+      "PlannerAgent"
+    ],
+    "answerable": true,
+    "reference_answer": "PlannerAgent is in app/agent/planner.py. Its plan() method returns original_query, rewritten_query, sub_queries, hyde_passage, and intent."
+  },
+  {
+    "id": "q19",
+    "query": "Where is the FastAPI lifespan context manager defined?",
+    "intent": "find_definition",
+    "source_type": "code",
+    "expected_files": [
+      "app/main.py"
+    ],
+    "expected_symbols": [
+      "lifespan"
+    ],
+    "answerable": true,
+    "reference_answer": "lifespan is defined in app/main.py decorated with @asynccontextmanager; it configures logging and calls init_db()."
+  },
+  {
+    "id": "q22",
+    "query": "Where is the query_excel_sheet tool defined?",
+    "intent": "find_definition",
+    "source_type": "code",
+    "expected_files": [
+      "app/agent/tools_phase2.py"
+    ],
+    "expected_symbols": [
+      "query_excel_sheet"
+    ],
+    "answerable": true,
+    "reference_answer": "query_excel_sheet is defined in app/agent/tools_phase2.py decorated with @tool(args_schema=QueryExcelSheetArgs)."
+  },
+  {
+    "id": "q25",
+    "query": "What BM25 and vector weights are configured in _INTENT_TABLE for find_config and trace_logic?",
+    "intent": "find_config",
+    "source_type": "code",
+    "expected_files": [
+      "app/agent/intent_routing.py"
+    ],
+    "expected_symbols": [
+      "_INTENT_TABLE"
+    ],
+    "answerable": true,
+    "reference_answer": "In _INTENT_TABLE (app/agent/intent_routing.py), find_config uses (0.70, 0.30, 1.0) and trace_logic uses (0.30, 0.70, 1.5)."
+  },
+  {
+    "id": "q28",
+    "query": "Which file extensions are included in SUPPORTED_EXTENSIONS for document indexing?",
+    "intent": "find_config",
+    "source_type": "code",
+    "expected_files": [
+      "app/rag/doc_chunker.py"
+    ],
+    "expected_symbols": [
+      "SUPPORTED_EXTENSIONS"
+    ],
+    "answerable": true,
+    "reference_answer": "SUPPORTED_EXTENSIONS in app/rag/doc_chunker.py includes .pdf, .md, .txt, .docx, .xlsx, and .xls."
+  },
+  {
+    "id": "q33",
+    "query": "How is X-Request-ID propagated across FastAPI requests and structured logs?",
+    "intent": "trace_logic",
+    "source_type": "code",
+    "expected_files": [
+      "app/main.py",
+      "app/observability.py"
+    ],
+    "expected_symbols": [
+      "request_id_middleware",
+      "StructuredLogFormatter"
+    ],
+    "answerable": true,
+    "reference_answer": "request_id_middleware calls set_request_id using the incoming header or a generated 16-hex UUID stored in a ContextVar, echoes X-Request-ID on the response, and resets it in finally; StructuredLogFormatter reads get_request_id()."
+  },
+  {
+    "id": "q36",
+    "query": "How does get_observability_summary compute P95 latency and breakdowns from QueryLog?",
+    "intent": "trace_logic",
+    "source_type": "code",
+    "expected_files": [
+      "app/services/metadata.py"
+    ],
+    "expected_symbols": [
+      "get_observability_summary"
+    ],
+    "answerable": true,
+    "reference_answer": "get_observability_summary loads QueryLog rows, sorts non-null latencies to pick index round(0.95 * (n - 1)), sums tokens and cost, and counts confidence and intent breakdowns."
+  },
+  {
+    "id": "q39",
+    "query": "How does ContextBuilder format headers for code chunks versus document chunks?",
+    "intent": "explain_usage",
+    "source_type": "code",
+    "expected_files": [
+      "app/agent/context_builder.py"
+    ],
+    "expected_symbols": [
+      "build_context",
+      "_format_header"
+    ],
+    "answerable": true,
+    "reference_answer": "_format_header formats doc chunks as '[rank] filename | page N | \u00a7\"section\"' and code chunks as '[rank] file | kind: name | lines start\u2013end', truncating content at MAX_CHARS_PER_CHUNK."
+  },
+  {
+    "id": "q43",
+    "query": "Why does CodeParser miss FastAPI route handlers or @tool functions in Python files?",
+    "intent": "identify_bug",
+    "source_type": "code",
+    "expected_files": [
+      "app/rag/parser.py"
+    ],
+    "expected_symbols": [
+      "CodeParser"
+    ],
+    "answerable": true,
+    "reference_answer": "CodeParser.parse only inspects root children of type function_definition and class_definition, skipping tree-sitter decorated_definition nodes."
+  },
+  {
+    "id": "q50",
+    "query": "What trade-off does README.md cite for using an intent lookup table instead of a learned router?",
+    "intent": "explain_usage",
+    "source_type": "doc",
+    "expected_files": [
+      "README.md"
+    ],
+    "expected_sections": [
+      "Design Decisions & Trade-offs"
+    ],
+    "answerable": true,
+    "reference_answer": "README.md explains the explicit lookup table lets retrieval shifts be reasoned about, tuned from ablation results, and rolled back cleanly via INTENT_ROUTING_ENABLED=false."
+  },
+  {
+    "id": "q52",
+    "query": "How does the Rust tree-sitter parser extract traits and impl blocks?",
+    "intent": "trace_logic",
+    "source_type": "code",
+    "expected_files": [],
+    "expected_symbols": [],
+    "answerable": false,
+    "reference_answer": "Insufficient context: CodeSentinel only configures tree-sitter-python, not Rust."
+  },
+  {
+    "id": "q53",
+    "query": "Where is the GraphQL subscription resolver for streaming answers defined?",
+    "intent": "find_definition",
+    "source_type": "code",
+    "expected_files": [],
+    "expected_symbols": [],
+    "answerable": false,
+    "reference_answer": "Insufficient context: CodeSentinel exposes REST endpoints via FastAPI, not GraphQL subscriptions."
+  },
+  {
+    "id": "q55",
+    "query": "Which environment variable configures the Slack webhook URL for guardrail alerts?",
+    "intent": "find_config",
+    "source_type": "code",
+    "expected_files": [],
+    "expected_symbols": [],
+    "answerable": false,
+    "reference_answer": "Insufficient context: CodeSentinel has no Slack webhook alerting integration."
+  }
+]
