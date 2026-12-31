@@ -1,0 +1,224 @@
+{
+  "dataset_name": "codesentinel_heldout_v4",
+  "dataset_version": "4.0.0",
+  "split": "heldout",
+  "notes": "Frozen held-out split; never used for tuning retrieval weights. Existing v1-v3 datasets preserved untouched.",
+  "samples": [
+    {
+      "id": "h01",
+      "question": "Where is the FastAPI lifespan context manager defined?",
+      "query_category": "function_lookup",
+      "source_type": "code",
+      "expected_sources": ["app/main.py"],
+      "expected_symbols": ["lifespan"],
+      "is_answerable": true,
+      "ground_truth": "lifespan is defined in app/main.py decorated with @asynccontextmanager; it calls configure_logging() and init_db()."
+    },
+    {
+      "id": "h02",
+      "question": "Where is the HuggingFaceLocalEmbeddings class defined and how does it handle missing sentence-transformers?",
+      "query_category": "class_lookup",
+      "source_type": "code",
+      "expected_sources": ["app/rag/embedding.py"],
+      "expected_symbols": ["HuggingFaceLocalEmbeddings"],
+      "is_answerable": true,
+      "ground_truth": "HuggingFaceLocalEmbeddings is defined in app/rag/embedding.py. If sentence_transformers cannot be imported, _get_model() raises RuntimeError instructing pip install -e '.[rerank]'."
+    },
+    {
+      "id": "h03",
+      "question": "Where is the require_api_key dependency defined and which headers does it accept?",
+      "query_category": "function_lookup",
+      "source_type": "code",
+      "expected_sources": ["app/api/routes.py"],
+      "expected_symbols": ["require_api_key"],
+      "is_answerable": true,
+      "ground_truth": "require_api_key is defined in app/api/routes.py and accepts either X-API-Key or Authorization: Bearer <token> using secrets.compare_digest."
+    },
+    {
+      "id": "h04",
+      "question": "Which environment variables configure OpenRouter auto-detection and the metadata database URL?",
+      "query_category": "configuration",
+      "source_type": "code",
+      "expected_sources": ["app/config.py"],
+      "expected_symbols": ["Config"],
+      "is_answerable": true,
+      "ground_truth": "OPENAI_API_KEY (sk-or- prefix triggers OpenRouter base URL auto-detection), OPENAI_BASE_URL, OPENAI_MODEL, OPENAI_EMBEDDING_MODEL, and DATABASE_URL (default sqlite:///./data/codesentinel.db)."
+    },
+    {
+      "id": "h05",
+      "question": "Which file extensions are included in SUPPORTED_EXTENSIONS for document indexing?",
+      "query_category": "configuration",
+      "source_type": "code",
+      "expected_sources": ["app/rag/doc_chunker.py"],
+      "expected_symbols": ["SUPPORTED_EXTENSIONS"],
+      "is_answerable": true,
+      "ground_truth": "SUPPORTED_EXTENSIONS in app/rag/doc_chunker.py contains .pdf, .md, .txt, and .docx."
+    },
+    {
+      "id": "h06",
+      "question": "What default value does ALLOWED_INDEX_ROOTS fall back to when unset?",
+      "query_category": "configuration",
+      "source_type": "code",
+      "expected_sources": ["app/config.py"],
+      "expected_symbols": ["Config"],
+      "is_answerable": true,
+      "ground_truth": "When ALLOWED_INDEX_ROOTS is unset, app/config.py defaults it to (os.path.realpath(os.getcwd()), os.path.realpath(UPLOAD_DIR))."
+    },
+    {
+      "id": "h07",
+      "question": "How does document content-hash deduplication prevent re-embedding identical uploads?",
+      "query_category": "cross_file_reasoning",
+      "source_type": "code",
+      "expected_sources": ["app/services/indexing.py", "app/services/metadata.py"],
+      "expected_symbols": ["index_document", "hash_file", "find_existing_doc_by_hash"],
+      "is_answerable": true,
+      "ground_truth": "index_document hashes the file with hash_file and queries find_existing_doc_by_hash; if a matching row exists and store.has_doc_id() confirms chunks exist in ChromaDB, it returns the stored count and doc_id without re-embedding."
+    },
+    {
+      "id": "h08",
+      "question": "How is X-Request-ID propagated across FastAPI requests and structured logs?",
+      "query_category": "cross_file_reasoning",
+      "source_type": "code",
+      "expected_sources": ["app/main.py", "app/observability.py"],
+      "expected_symbols": ["request_id_middleware", "set_request_id", "get_request_id"],
+      "is_answerable": true,
+      "ground_truth": "request_id_middleware in app/main.py calls set_request_id from app/observability.py (which validates the incoming header or generates a 16-hex UUID in a ContextVar), echoes X-Request-ID on the response, and resets it in finally."
+    },
+    {
+      "id": "h09",
+      "question": "How does get_observability_summary compute P95 latency and breakdowns from QueryLog?",
+      "query_category": "dependency_tracing",
+      "source_type": "code",
+      "expected_sources": ["app/services/metadata.py"],
+      "expected_symbols": ["get_observability_summary"],
+      "is_answerable": true,
+      "ground_truth": "get_observability_summary loads QueryLog rows, sorts non-null latencies to select index round(0.95 * (n - 1)), sums tokens and cost, and counts confidence and intent breakdowns."
+    },
+    {
+      "id": "h10",
+      "question": "How are API file uploads validated and processed?",
+      "query_category": "code_explanation",
+      "source_type": "code",
+      "expected_sources": ["app/api/routes.py"],
+      "expected_symbols": ["index_upload"],
+      "is_answerable": true,
+      "ground_truth": "POST /api/v1/index/upload checks OPENAI_API_KEY, validates extension against SUPPORTED_EXTENSIONS, enforces config.MAX_UPLOAD_BYTES (HTTP 413), sanitizes the filename, saves temporarily to UPLOAD_DIR, invokes index_document, and removes the temp file in finally."
+    },
+    {
+      "id": "h11",
+      "question": "How does build_context format headers for code chunks versus document chunks?",
+      "query_category": "code_explanation",
+      "source_type": "code",
+      "expected_sources": ["app/agent/context_builder.py"],
+      "expected_symbols": ["build_context", "_format_header"],
+      "is_answerable": true,
+      "ground_truth": "_format_header formats doc chunks as '[rank] filename | page N | §\"section\"' and code chunks as '[rank] file | kind: name | lines start–end', capping each chunk at config.MAX_CHARS_PER_CHUNK."
+    },
+    {
+      "id": "h12",
+      "question": "Why can multiple distinct document chunks from the same PDF page or Markdown section collide during deduplication?",
+      "query_category": "bug_analysis",
+      "source_type": "code",
+      "expected_sources": ["app/agent/retriever.py"],
+      "expected_symbols": ["_dedup_key"],
+      "is_answerable": true,
+      "ground_truth": "_dedup_key in app/agent/retriever.py includes meta['chunk_index'] (with an 8-byte blake2b content digest fallback for legacy chunks) so distinct chunks sharing (doc_id, page, section) do not collide."
+    },
+    {
+      "id": "h13",
+      "question": "How does CodeParser avoid missing decorated FastAPI routes or @tool functions in Python files?",
+      "query_category": "bug_analysis",
+      "source_type": "code",
+      "expected_sources": ["app/rag/parser.py"],
+      "expected_symbols": ["CodeParser", "_extract_def_target"],
+      "is_answerable": true,
+      "ground_truth": "CodeParser.parse calls _extract_def_target to unwrap tree-sitter decorated_definition nodes while keeping decorator lines attached, and preserves module-level code and splits oversized classes at method boundaries (CODE_PIPELINE_VERSION='2.0')."
+    },
+    {
+      "id": "h14",
+      "question": "Summarize the SQLAlchemy ORM models used for persistence.",
+      "query_category": "architecture",
+      "source_type": "code",
+      "expected_sources": ["app/db_models.py", "app/db.py"],
+      "expected_symbols": ["IndexedSource", "IndexedFile", "QueryLog"],
+      "is_answerable": true,
+      "ground_truth": "app/db_models.py defines three SQLAlchemy models: IndexedSource (source version history), IndexedFile (per-file SHA-256 tracking for incremental code indexing), and QueryLog (query metadata plus Layer 8 telemetry columns)."
+    },
+    {
+      "id": "h15",
+      "question": "Compare how VectorStore.search differs from VectorStore.filter_search.",
+      "query_category": "comparison",
+      "source_type": "code",
+      "expected_sources": ["app/rag/vectordb.py"],
+      "expected_symbols": ["VectorStore"],
+      "is_answerable": true,
+      "ground_truth": "search() runs hybrid BM25 + vector search over the entire corpus and Chroma collection, while filter_search() restricts both the in-memory BM25 corpus snapshot and the Chroma similarity search metadata filter to one source_type ('code' or 'doc')."
+    },
+    {
+      "id": "h16",
+      "question": "According to README.md, what security and guardrail protections does CodeSentinel include?",
+      "query_category": "documentation",
+      "source_type": "doc",
+      "expected_sources": ["README.md"],
+      "expected_sections": ["CodeSentinel > Architecture > Core Engineering Features"],
+      "is_answerable": true,
+      "ground_truth": "README.md lists canonical realpath/commonpath containment, symlink-safe traversal, regex ReDoS timeout (0.25s), secret redaction for 12 credential formats, prompt-injection heuristics with XML tag escaping, optional CODESENTINEL_API_KEY auth, ALLOWED_INDEX_ROOTS, and deterministic citation verification."
+    },
+    {
+      "id": "h17",
+      "question": "According to README.md, what optional environment variables enable local Hugging Face embeddings and CrossEncoder reranking?",
+      "query_category": "documentation",
+      "source_type": "doc",
+      "expected_sources": ["README.md"],
+      "expected_sections": ["CodeSentinel > Key Configuration"],
+      "is_answerable": true,
+      "ground_truth": "EMBEDDING_PROVIDER='huggingface' selects local sentence-transformers embeddings, RERANKER_ENABLED toggles CrossEncoder/LLM reranking (default true), and MAX_RERANK_CANDIDATES caps candidates (default 15)."
+    },
+    {
+      "id": "h18",
+      "question": "According to README.md, what command runs the offline guardrail regression check?",
+      "query_category": "documentation",
+      "source_type": "doc",
+      "expected_sources": ["README.md"],
+      "expected_sections": ["CodeSentinel > Testing & Evaluation"],
+      "is_answerable": true,
+      "ground_truth": "python -m eval.guardrail_eval runs the offline guardrail regression check."
+    },
+    {
+      "id": "h19",
+      "question": "How does the Rust tree-sitter parser extract traits and impl blocks?",
+      "query_category": "unanswerable",
+      "source_type": "code",
+      "expected_sources": [],
+      "is_answerable": false,
+      "ground_truth": "Insufficient context: CodeSentinel only configures tree-sitter-python, not Rust."
+    },
+    {
+      "id": "h20",
+      "question": "Where is the GraphQL subscription resolver for streaming answers defined?",
+      "query_category": "unanswerable",
+      "source_type": "code",
+      "expected_sources": [],
+      "is_answerable": false,
+      "ground_truth": "Insufficient context: CodeSentinel exposes REST endpoints via FastAPI, not GraphQL subscriptions."
+    },
+    {
+      "id": "h21",
+      "question": "Which environment variable configures the Slack webhook URL for guardrail alerts?",
+      "query_category": "unanswerable",
+      "source_type": "code",
+      "expected_sources": [],
+      "is_answerable": false,
+      "ground_truth": "Insufficient context: CodeSentinel has no Slack webhook alerting integration."
+    },
+    {
+      "id": "h22",
+      "question": "Where is the Stripe billing webhook handler for team subscriptions implemented?",
+      "query_category": "unanswerable",
+      "source_type": "code",
+      "expected_sources": [],
+      "is_answerable": false,
+      "ground_truth": "Insufficient context: CodeSentinel does not implement Stripe billing or team subscriptions."
+    }
+  ]
+}

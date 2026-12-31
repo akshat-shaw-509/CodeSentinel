@@ -1,0 +1,183 @@
+{
+  "dataset_name": "external_itsdangerous",
+  "dataset_version": "1.0.0",
+  "repo_url": "https://github.com/pallets/itsdangerous",
+  "commit_sha": "672971d66a2ef9f85151e53283113f33d642dabd",
+  "notes": "External unfamiliar open-source repository evaluation set (18 queries: 14 answerable including 2 README doc queries + 4 unanswerable). Ground truths manually verified against commit 672971d.",
+  "samples": [
+    {
+      "id": "ext01",
+      "question": "Where is base64_encode defined and how does it handle padding?",
+      "query_category": "function_lookup",
+      "source_type": "code",
+      "expected_sources": ["src/itsdangerous/encoding.py"],
+      "expected_symbols": ["base64_encode"],
+      "is_answerable": true,
+      "ground_truth": "base64_encode is defined in src/itsdangerous/encoding.py. It converts input via want_bytes, encodes with base64.urlsafe_b64encode, and strips trailing '=' padding."
+    },
+    {
+      "id": "ext02",
+      "question": "Where is the SignatureExpired exception defined and what class does it inherit from?",
+      "query_category": "class_lookup",
+      "source_type": "code",
+      "expected_sources": ["src/itsdangerous/exc.py"],
+      "expected_symbols": ["SignatureExpired"],
+      "is_answerable": true,
+      "ground_truth": "SignatureExpired is defined in src/itsdangerous/exc.py and subclasses BadTimeSignature (which subclasses BadSignature -> BadData -> Exception)."
+    },
+    {
+      "id": "ext03",
+      "question": "What are Signer's default digest method, default key derivation, and default separator?",
+      "query_category": "configuration",
+      "source_type": "code",
+      "expected_sources": ["src/itsdangerous/signer.py"],
+      "expected_symbols": ["Signer"],
+      "is_answerable": true,
+      "ground_truth": "Signer defaults to default_digest_method=_lazy_sha1 (SHA-1 via hashlib.sha1), default_key_derivation='django-concat', salt=b'itsdangerous.Signer', and sep=b'.'."
+    },
+    {
+      "id": "ext04",
+      "question": "Why does signer.py use _lazy_sha1 instead of passing hashlib.sha1 directly at import time?",
+      "query_category": "bug_analysis",
+      "source_type": "code",
+      "expected_sources": ["src/itsdangerous/signer.py"],
+      "expected_symbols": ["_lazy_sha1"],
+      "is_answerable": true,
+      "ground_truth": "_lazy_sha1 defers accessing hashlib.sha1 until runtime because FIPS builds may not include SHA-1, preventing import-time failure before a developer can configure another digest."
+    },
+    {
+      "id": "ext05",
+      "question": "Which characters are rejected as Signer.sep and what exception is raised?",
+      "query_category": "configuration",
+      "source_type": "code",
+      "expected_sources": ["src/itsdangerous/signer.py", "src/itsdangerous/encoding.py"],
+      "expected_symbols": ["Signer", "_base64_alphabet"],
+      "is_answerable": true,
+      "ground_truth": "Signer.__init__ checks if self.sep is in _base64_alphabet (ASCII letters, digits, and '-_=') and raises ValueError if so, because those characters may appear inside the signature."
+    },
+    {
+      "id": "ext06",
+      "question": "How does Signer.verify_signature support key rotation across multiple secret keys?",
+      "query_category": "code_explanation",
+      "source_type": "code",
+      "expected_sources": ["src/itsdangerous/signer.py"],
+      "expected_symbols": ["Signer"],
+      "is_answerable": true,
+      "ground_truth": "Signer stores secret_keys from oldest to newest (signing uses secret_keys[-1]). verify_signature iterates reversed(self.secret_keys), derives the key for each, and returns True on the first match via algorithm.verify_signature (hmac.compare_digest)."
+    },
+    {
+      "id": "ext07",
+      "question": "How does URLSafeSerializerMixin decide whether to zlib-compress payloads and mark them?",
+      "query_category": "code_explanation",
+      "source_type": "code",
+      "expected_sources": ["src/itsdangerous/url_safe.py"],
+      "expected_symbols": ["URLSafeSerializerMixin"],
+      "is_answerable": true,
+      "ground_truth": "dump_payload compresses JSON bytes with zlib.compress; only if len(compressed) < len(json) - 1 does it use the compressed bytes, base64-encodes them, and prepends a leading b'.' marker that load_payload checks before calling zlib.decompress."
+    },
+    {
+      "id": "ext08",
+      "question": "How does TimestampSigner.unsign validate max_age and handle future timestamps?",
+      "query_category": "dependency_tracing",
+      "source_type": "code",
+      "expected_sources": ["src/itsdangerous/timed.py"],
+      "expected_symbols": ["TimestampSigner"],
+      "is_answerable": true,
+      "ground_truth": "TimestampSigner.unsign computes age = self.get_timestamp() - ts_int and raises SignatureExpired both when age > max_age and when age < 0 (future timestamp)."
+    },
+    {
+      "id": "ext09",
+      "question": "How do URLSafeTimedSerializer, URLSafeSerializerMixin, TimedSerializer, and _CompactJSON work together?",
+      "query_category": "cross_file_reasoning",
+      "source_type": "code",
+      "expected_sources": ["src/itsdangerous/url_safe.py", "src/itsdangerous/timed.py", "src/itsdangerous/_json.py"],
+      "expected_symbols": ["URLSafeTimedSerializer", "URLSafeSerializerMixin", "TimedSerializer", "_CompactJSON"],
+      "is_answerable": true,
+      "ground_truth": "URLSafeTimedSerializer inherits from URLSafeSerializerMixin and TimedSerializer. URLSafeSerializerMixin sets default_serializer=_CompactJSON (compact JSON without whitespace) and adds optional zlib + URL-safe base64 encoding, while TimedSerializer uses TimestampSigner for expiring signatures."
+    },
+    {
+      "id": "ext10",
+      "question": "Compare the key_derivation modes supported by Signer.derive_key.",
+      "query_category": "comparison",
+      "source_type": "code",
+      "expected_sources": ["src/itsdangerous/signer.py"],
+      "expected_symbols": ["Signer"],
+      "is_answerable": true,
+      "ground_truth": "Signer.derive_key supports 'concat' (digest(salt + key)), 'django-concat' (digest(salt + b'signer' + key), default), 'hmac' (HMAC of salt using key), and 'none' (returns raw secret_key); any other value raises TypeError."
+    },
+    {
+      "id": "ext11",
+      "question": "Summarize the exception hierarchy defined in src/itsdangerous/exc.py.",
+      "query_category": "architecture",
+      "source_type": "code",
+      "expected_sources": ["src/itsdangerous/exc.py"],
+      "expected_symbols": ["BadData", "BadSignature", "BadTimeSignature", "SignatureExpired", "BadHeader", "BadPayload"],
+      "is_answerable": true,
+      "ground_truth": "BadData is the base exception. BadPayload and BadSignature inherit from BadData. BadTimeSignature and BadHeader inherit from BadSignature. SignatureExpired inherits from BadTimeSignature."
+    },
+    {
+      "id": "ext12",
+      "question": "How does Serializer determine whether a data serializer produces text or bytes?",
+      "query_category": "cross_file_reasoning",
+      "source_type": "code",
+      "expected_sources": ["src/itsdangerous/serializer.py"],
+      "expected_symbols": ["is_text_serializer", "Serializer"],
+      "is_answerable": true,
+      "ground_truth": "is_text_serializer in src/itsdangerous/serializer.py calls serializer.dumps({}) and checks isinstance(..., str)."
+    },
+    {
+      "id": "ext13",
+      "question": "According to README.md, how do you instantiate URLSafeSerializer to sign and load a user dictionary?",
+      "query_category": "documentation",
+      "source_type": "doc",
+      "expected_sources": ["README.md"],
+      "is_answerable": true,
+      "ground_truth": "Instantiate auth_s = URLSafeSerializer('secret key', 'auth'), call token = auth_s.dumps({'id': 5, 'name': 'itsdangerous'}), and verify/decode with data = auth_s.loads(token)."
+    },
+    {
+      "id": "ext14",
+      "question": "According to README.md, what are the main capabilities of ItsDangerous?",
+      "query_category": "documentation",
+      "source_type": "doc",
+      "expected_sources": ["README.md"],
+      "is_answerable": true,
+      "ground_truth": "ItsDangerous cryptographically signs data to detect tampering in untrusted environments, supports customizable serialization, compresses data as needed, and can attach and verify timestamps automatically."
+    },
+    {
+      "id": "ext15",
+      "question": "Where is asymmetric RS256 RSA JWT key signing implemented in itsdangerous?",
+      "query_category": "unanswerable",
+      "source_type": "code",
+      "expected_sources": [],
+      "is_answerable": false,
+      "ground_truth": "Insufficient context: itsdangerous provides HMAC-based signing and does not implement RS256 RSA JWT signing."
+    },
+    {
+      "id": "ext16",
+      "question": "How does itsdangerous store revoked tokens in a PostgreSQL database?",
+      "query_category": "unanswerable",
+      "source_type": "code",
+      "expected_sources": [],
+      "is_answerable": false,
+      "ground_truth": "Insufficient context: itsdangerous is stateless and has no PostgreSQL token revocation store."
+    },
+    {
+      "id": "ext17",
+      "question": "Where is the async asyncio middleware for FastAPI defined in itsdangerous?",
+      "query_category": "unanswerable",
+      "source_type": "code",
+      "expected_sources": [],
+      "is_answerable": false,
+      "ground_truth": "Insufficient context: itsdangerous does not provide FastAPI or asyncio middleware."
+    },
+    {
+      "id": "ext18",
+      "question": "Which configuration option enables automatic Argon2 password hashing in Signer?",
+      "query_category": "unanswerable",
+      "source_type": "code",
+      "expected_sources": [],
+      "is_answerable": false,
+      "ground_truth": "Insufficient context: Signer derives HMAC signing keys and does not implement Argon2 password hashing."
+    }
+  ]
+}

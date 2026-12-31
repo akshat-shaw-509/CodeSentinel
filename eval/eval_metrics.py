@@ -13,26 +13,32 @@ import argparse
 import json
 import math
 import os
+import re
 import statistics
 import time
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 
+_ABS_PATH_RE = re.compile(r"^(?:/|[a-z]:/)")
+
 
 def _norm_path(path: str) -> str:
-    """Normalize OS path separators for portable file matching."""
-    return path.replace("\\", "/").lstrip("./").lower()
+    """Normalize OS path separators for portable file matching (preserves .github/)."""
+    return path.replace("\\", "/").removeprefix("./").lower()
 
 
 def _is_relevant(doc_meta: Dict[str, Any], expected_files: Sequence[str]) -> bool:
-    """Return True if a retrieved chunk comes from any expected file."""
+    """Return True if a retrieved chunk comes from an expected file (boundary-safe)."""
     doc_file = _norm_path(str(doc_meta.get("file") or doc_meta.get("filename") or ""))
     if not doc_file:
         return False
+    is_abs = bool(_ABS_PATH_RE.match(doc_file))
     for target in expected_files:
         norm_target = _norm_path(target)
-        if doc_file == norm_target or doc_file.endswith(norm_target):
+        if doc_file == norm_target:
+            return True
+        if is_abs and doc_file.endswith("/" + norm_target):
             return True
     return False
 
@@ -57,6 +63,12 @@ def relevance_flags(
 
 def hit_at_k(flags: Sequence[int]) -> float:
     return 1.0 if any(flags) else 0.0
+
+
+def precision_at_k(flags: Sequence[int], k: int) -> float:
+    if k <= 0:
+        return 0.0
+    return sum(flags[:k]) / k
 
 
 def recall_at_k(flags: Sequence[int], total_relevant: int) -> float:
@@ -109,10 +121,18 @@ def abstention_accuracy(records: Iterable[Dict[str, Any]]) -> Optional[float]:
 def aggregate_metrics(rows: Sequence[Dict[str, Any]]) -> Dict[str, float]:
     """Mean retrieval metrics and latency across answerable query rows."""
     if not rows:
-        return {"hit_at_k": 0.0, "recall_at_k": 0.0, "mrr": 0.0, "ndcg_at_k": 0.0, "latency_ms": 0.0}
+        return {
+            "hit_at_k": 0.0,
+            "recall_at_k": 0.0,
+            "precision_at_k": 0.0,
+            "mrr": 0.0,
+            "ndcg_at_k": 0.0,
+            "latency_ms": 0.0,
+        }
     return {
         "hit_at_k": statistics.fmean(r["hit_at_k"] for r in rows),
         "recall_at_k": statistics.fmean(r["recall_at_k"] for r in rows),
+        "precision_at_k": statistics.fmean(r.get("precision_at_k", 0.0) for r in rows),
         "mrr": statistics.fmean(r["mrr"] for r in rows),
         "ndcg_at_k": statistics.fmean(r["ndcg_at_k"] for r in rows),
         "latency_ms": statistics.fmean(r["latency_ms"] for r in rows),
@@ -130,14 +150,15 @@ def format_ablation_markdown(results: Sequence[Dict[str, Any]], k: int, n_querie
     lines = [
         f"### Retrieval Ablation Summary (K={k}, N={n_queries} answerable queries)",
         "",
-        f"| Configuration | Hit@{k} | Recall@{k} | MRR | nDCG@{k} | Avg Latency (ms) | Abstention Acc |",
-        "|---|---:|---:|---:|---:|---:|---:|",
+        f"| Configuration | Hit@{k} | Recall@{k} | Precision@{k} | MRR | nDCG@{k} | Avg Latency (ms) | Abstention Acc |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for r in results:
         abst = f"{r['abstention_acc'] * 100:.1f}%" if r.get("abstention_acc") is not None else "n/a"
         lines.append(
             f"| {r['name']} | {r['hit_at_k']:.3f} | {r['recall_at_k']:.3f} | "
-            f"{r['mrr']:.3f} | {r['ndcg_at_k']:.3f} | {r['latency_ms']:.0f} | {abst} |"
+            f"{r.get('precision_at_k', 0.0):.3f} | {r['mrr']:.3f} | {r['ndcg_at_k']:.3f} | "
+            f"{r['latency_ms']:.0f} | {abst} |"
         )
     return "\n".join(lines)
 
@@ -171,6 +192,7 @@ def _evaluate_mode(
                 "intent": item.get("intent", "unknown"),
                 "hit_at_k": hit_at_k(flags),
                 "recall_at_k": recall_at_k(flags, len(expected)),
+                "precision_at_k": precision_at_k(flags, k),
                 "mrr": mrr(flags),
                 "ndcg_at_k": ndcg_at_k(flags, len(expected), k),
                 "latency_ms": latency_ms,
@@ -186,8 +208,6 @@ def _evaluate_mode(
 def run_ablation(labels_path: Path, k: int, repo_path: Optional[str], include_agent: bool) -> str:
     """Execute ablation configurations against the indexed VectorStore."""
     from app.agent.graph import run_agent
-    from app.agent.intent_routing import get_retrieval_params
-    from app.agent.planner import PlannerAgent
     from app.agent.reranker import rerank
     from app.agent.retriever import RetrieverAgent
     from app.config import config
@@ -195,7 +215,7 @@ def run_ablation(labels_path: Path, k: int, repo_path: Optional[str], include_ag
     from app.services.indexing import index_code_repository
 
     if repo_path:
-        count, abs_repo = index_code_repository(repo_path, reset=True)
+        count, abs_repo = index_code_repository(repo_path, reset=False)
         print(f"Indexed {count} chunks from {abs_repo}")
 
     labels = load_labels(labels_path)
@@ -204,7 +224,6 @@ def run_ablation(labels_path: Path, k: int, repo_path: Optional[str], include_ag
         raise RuntimeError("Vector store is empty. Pass --repo-path to index a repo first.")
 
     retriever = RetrieverAgent()
-    planner = PlannerAgent() if include_agent else None
     results: List[Dict[str, Any]] = []
 
     results.append(
@@ -220,7 +239,15 @@ def run_ablation(labels_path: Path, k: int, repo_path: Optional[str], include_ag
         )
     )
 
-    def _hybrid_fixed(it: Dict[str, Any]) -> List[Any]:
+    def _bm25_only(it: Dict[str, Any]) -> List[Any]:
+        st = it.get("source_type")
+        if st:
+            return store.filter_search(it["query"], source_type=st, k=k, bm25_weight=1.0, vector_weight=0.0)
+        return store.search(it["query"], k=k, bm25_weight=1.0, vector_weight=0.0)
+
+    results.append(_evaluate_mode("BM25-only baseline", labels, k, _bm25_only))
+
+    def _hybrid_global(it: Dict[str, Any]) -> List[Any]:
         st = it.get("source_type")
         if st:
             return store.filter_search(
@@ -237,52 +264,29 @@ def run_ablation(labels_path: Path, k: int, repo_path: Optional[str], include_ag
             vector_weight=config.VECTOR_WEIGHT,
         )
 
-    results.append(_evaluate_mode("Hybrid (fixed 0.4/0.6)", labels, k, _hybrid_fixed))
-
-    def _hybrid_intent(it: Dict[str, Any]) -> List[Any]:
-        params = get_retrieval_params(it.get("intent"))
-        st = it.get("source_type")
-        if st:
-            return store.filter_search(
-                it["query"],
-                source_type=st,
-                k=k,
-                bm25_weight=params.bm25_weight,
-                vector_weight=params.vector_weight,
-            )
-        return store.search(
-            it["query"],
-            k=k,
-            bm25_weight=params.bm25_weight,
-            vector_weight=params.vector_weight,
+    results.append(
+        _evaluate_mode(
+            f"Hybrid ({config.BM25_WEIGHT:.2f}/{config.VECTOR_WEIGHT:.2f})",
+            labels,
+            k,
+            _hybrid_global,
         )
+    )
 
-    results.append(_evaluate_mode("Hybrid + Intent routing", labels, k, _hybrid_intent))
-
-    def _hybrid_intent_rerank(it: Dict[str, Any]) -> List[Any]:
-        docs = retriever.retrieve(
-            it["query"], source_type=it.get("source_type"), intent=it.get("intent")
-        )
+    def _hybrid_rerank(it: Dict[str, Any]) -> List[Any]:
+        docs = retriever.retrieve(it["query"], source_type=it.get("source_type"))
         return rerank(it["query"], docs, top_k=k)
 
-    results.append(_evaluate_mode("Hybrid + Intent + Rerank", labels, k, _hybrid_intent_rerank))
-
-    if include_agent and planner is not None:
-        def _planned_rerank(it: Dict[str, Any]) -> List[Any]:
-            plan = planner.plan(it["query"])
-            docs = retriever.retrieve_multi(
-                plan.get("sub_queries") or [it["query"]],
-                source_type=it.get("source_type"),
-                intent=plan.get("intent"),
-            )
-            rerank_q = plan.get("rewritten_query") or it["query"]
-            return rerank(rerank_q, docs, top_k=k)
-
-        results.append(
-            _evaluate_mode("Planner (HyDE+Multi) + Intent + Rerank", labels, k, _planned_rerank)
+    results.append(
+        _evaluate_mode(
+            f"Hybrid + Rerank (cap={config.MAX_RERANK_CANDIDATES})",
+            labels,
+            k,
+            _hybrid_rerank,
         )
+    )
 
-        # Full end-to-end abstention check on unanswerable queries
+    if include_agent:
         abst_records: List[Dict[str, Any]] = []
         for it in labels:
             if not it.get("answerable", True):
@@ -310,17 +314,24 @@ def main() -> None:
     parser.add_argument(
         "--include-agent",
         action="store_true",
-        help="Also run Planner (HyDE+multi-query) and unanswerable abstention checks (uses LLM).",
+        help="Also run the live tool-using agent on unanswerable queries (uses LLM).",
     )
     parser.add_argument("--output", type=Path, default=None, help="Write Markdown table to file.")
     args = parser.parse_args()
 
-    if not os.getenv("OPENAI_API_KEY"):
-        raise SystemExit("OPENAI_API_KEY is required to run live embeddings/LLM ablations.")
+    from dotenv import load_dotenv
+
+    load_dotenv()
+    from app.config import config
+
+    uses_local_hf = config.EMBEDDING_PROVIDER in ("huggingface", "hf", "sentence-transformers")
+    if (args.include_agent or not uses_local_hf) and not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("OPENAI_API_KEY is required to run live OpenAI embeddings/LLM ablations.")
 
     markdown = run_ablation(args.labels, args.k, args.repo_path, args.include_agent)
     print(markdown)
     if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(markdown + "\n", encoding="utf-8")
         print(f"\nSaved report to {args.output}")
 
