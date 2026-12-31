@@ -1,44 +1,36 @@
 """
-DocChunker: structure-aware document chunking for PDF, Markdown, TXT, DOCX, and XLSX files.
+DocChunker: structure-aware document chunking for PDF, Markdown, TXT, and DOCX files.
 
-Strategy:
-- Markdown : split on headers (H1/H2/H3), then by character limit within each section.
-- PDF      : PDFMiner for layout-aware extraction, then character split with overlap.
-- TXT      : RecursiveCharacterTextSplitter directly (no structure to preserve).
-- DOCX     : docx2txt extracts paragraph text; character split with overlap.
-- XLSX     : openpyxl reads each sheet as a TSV block; each sheet becomes a chunk
-             (further split by character if very large).
-- Fallback : any other extension → plain RecursiveCharacterTextSplitter.
-
-All chunks get `source_type="doc"` in metadata for retriever filtering.
+- PDF   : uses ``pypdf.PdfReader`` to preserve real 1-based page numbers, handle
+          encrypted/corrupt PDFs safely, and only strip genuinely repeated
+          headers/footers or standalone ``Page N`` markers (keeping URLs, ports,
+          HTTP status codes, and copyright prose intact).
+- DOCX  : parses ``word/document.xml`` in exact document order to extract
+          heading hierarchy, paragraphs, AND tables (stdlib zipfile + XML).
+- MD/TXT: reads with ``utf-8-sig`` (BOM-safe) and safe replacement fallback on
+          undecodable bytes; empty files return ``[]``.
+- Metadata: authoritative ``base_meta`` keys cannot be overwritten by loaders.
+- Errors: raises typed ``DocumentIngestionError`` with category & safe message.
 """
-import importlib.util
-import os
-from typing import List
+from __future__ import annotations
 
-import openpyxl
+import logging
+import os
+import re
+import xml.etree.ElementTree as ET
+import zipfile
+from collections import Counter
+from typing import List, Tuple
+
 from langchain_core.documents import Document
 from langchain_text_splitters import (
     MarkdownHeaderTextSplitter,
     RecursiveCharacterTextSplitter,
 )
 
-# langchain_community lazy-imports underlying libraries inside .load(),
-# so check package availability with find_spec instead of try/except import.
-if importlib.util.find_spec("pdfminer") is not None:
-    from langchain_community.document_loaders import PDFMinerLoader
-    PDFMINER_AVAILABLE = True
-else:
-    from langchain_community.document_loaders import PyPDFLoader as PDFMinerLoader
-    PDFMINER_AVAILABLE = False
-
-if importlib.util.find_spec("docx2txt") is not None:
-    from langchain_community.document_loaders import Docx2txtLoader
-    DOCX2TXT_AVAILABLE = True
-else:
-    DOCX2TXT_AVAILABLE = False
-
 from app.config import config
+
+logger = logging.getLogger(__name__)
 
 MARKDOWN_HEADERS = [
     ("#",   "h1"),
@@ -46,14 +38,74 @@ MARKDOWN_HEADERS = [
     ("###", "h3"),
 ]
 
-# File extensions supported by this chunker
-SUPPORTED_EXTENSIONS = {".pdf", ".md", ".txt", ".docx", ".xlsx", ".xls"}
+SUPPORTED_EXTENSIONS = {".pdf", ".md", ".txt", ".docx"}
+
+_W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_PAGE_MARKER_RE = re.compile(r"^page\s+\d+(?:\s+of\s+\d+)?$", re.IGNORECASE)
+
+
+class DocumentIngestionError(Exception):
+    """Structured, non-leaking error raised when a document cannot be ingested."""
+
+    def __init__(self, category: str, message: str):
+        super().__init__(message)
+        self.category = category
+        self.message = message
+
+
+def _read_text_safe(file_path: str) -> str:
+    """Read text as UTF-8 (handling BOM), falling back to replacement on bad bytes."""
+    try:
+        with open(file_path, "rb") as f:
+            raw = f.read()
+    except PermissionError as exc:
+        raise DocumentIngestionError("permission", f"Permission denied reading '{os.path.basename(file_path)}'.") from exc
+    except OSError as exc:
+        raise DocumentIngestionError("corrupted", f"Failed to read '{os.path.basename(file_path)}': {exc}") from exc
+
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        logger.warning(
+            "Invalid UTF-8 bytes in '%s'; decoding with replacement characters.",
+            os.path.basename(file_path),
+        )
+        return raw.decode("utf-8-sig", errors="replace")
+
+
+def _is_boilerplate(
+    line: str,
+    repeated_lines: set[str] | None = None,
+    page_num: int | None = None,
+) -> bool:
+    """
+    Conservative boilerplate detector.
+
+    Only removes:
+    - standalone ``Page N`` / ``Page N of M`` markers,
+    - a bare integer line *only* when it matches the page number itself,
+    - exact header/footer lines repeated verbatim across multiple pages
+      (passed via ``repeated_lines``).
+
+    Preserves URLs, port numbers (``8000``), HTTP status codes (``404``),
+    and copyright prose.
+    """
+    stripped = line.strip()
+    if not stripped:
+        return False
+    if _PAGE_MARKER_RE.match(stripped):
+        return True
+    if page_num is not None and stripped.isdigit() and int(stripped) == page_num:
+        return True
+    if repeated_lines and stripped in repeated_lines:
+        return True
+    return False
 
 
 class DocChunker:
     """
-    Splits PDF, Markdown, TXT, DOCX, and XLSX documents into LangChain Documents
-    that respect the document's own structure rather than raw character counts.
+    Splits PDF, Markdown, TXT, and DOCX documents into LangChain Documents
+    that respect each format's natural structure and preserve accurate metadata.
     """
 
     def __init__(self):
@@ -72,25 +124,30 @@ class DocChunker:
 
     def chunk(self, file_path: str, doc_id: str, version: int = 1) -> List[Document]:
         """
-        Load and chunk a file. Returns a list of Documents with metadata:
+        Load and chunk a supported document. Returns Documents with authoritative:
             source_type : "doc"
             doc_id      : caller-supplied identifier
             filename    : basename of file_path
             version     : document version number
-            page        : page number (PDF) or sheet index (XLSX) or 0
-            section     : header breadcrumb (Markdown) or sheet name (XLSX) or ""
+            chunk_index : sequential 0-based index within the document
+            page        : 1-based page number (PDF) or 0
+            section     : header breadcrumb (MD/DOCX) or ""
         """
         ext = os.path.splitext(file_path)[1].lower()
+        if ext not in SUPPORTED_EXTENSIONS:
+            raise DocumentIngestionError(
+                "unsupported_format",
+                f"Unsupported file type '{ext}'. Supported: {', '.join(sorted(SUPPORTED_EXTENSIONS))}",
+            )
+
         if ext == ".md":
             docs = self._chunk_markdown(file_path)
         elif ext == ".pdf":
             docs = self._chunk_pdf(file_path)
         elif ext == ".txt":
             docs = self._chunk_txt(file_path)
-        elif ext in (".docx",):
+        elif ext == ".docx":
             docs = self._chunk_docx(file_path)
-        elif ext in (".xlsx", ".xls"):
-            docs = self._chunk_xlsx(file_path)
         else:
             docs = self._chunk_generic(file_path)
 
@@ -100,8 +157,9 @@ class DocChunker:
             "filename": os.path.basename(file_path),
             "version": version,
         }
-        for doc in docs:
-            doc.metadata = {**base_meta, **doc.metadata}
+        # Authoritative base_meta ALWAYS wins over loader-generated keys.
+        for idx, doc in enumerate(docs):
+            doc.metadata = {**doc.metadata, **base_meta, "chunk_index": idx}
 
         return docs
 
@@ -110,8 +168,9 @@ class DocChunker:
     # ------------------------------------------------------------------
 
     def _chunk_markdown(self, file_path: str) -> List[Document]:
-        with open(file_path, "r", encoding="utf-8") as f:
-            text = f.read()
+        text = _read_text_safe(file_path)
+        if not text.strip():
+            return []
 
         header_docs = self._md_header_splitter.split_text(text)
         result: List[Document] = []
@@ -128,132 +187,212 @@ class DocChunker:
         return result
 
     # ------------------------------------------------------------------
-    # PDF
+    # PDF (per-page extraction via pypdf)
     # ------------------------------------------------------------------
 
     def _chunk_pdf(self, file_path: str) -> List[Document]:
-        loader = PDFMinerLoader(file_path)
-        raw_docs = loader.load()
+        from pypdf import PdfReader
+        from pypdf.errors import PdfReadError
 
-        cleaned: List[Document] = []
-        for doc in raw_docs:
+        name = os.path.basename(file_path)
+        try:
+            reader = PdfReader(file_path)
+        except PermissionError as exc:
+            raise DocumentIngestionError("permission", f"Permission denied reading '{name}'.") from exc
+        except (PdfReadError, ValueError, OSError) as exc:
+            raise DocumentIngestionError("corrupted", f"Corrupted or invalid PDF '{name}': {exc}") from exc
+
+        if reader.is_encrypted:
+            raise DocumentIngestionError("encrypted", f"PDF '{name}' is encrypted and cannot be indexed.")
+
+        raw_pages: List[Tuple[int, str]] = []
+        for idx, page in enumerate(reader.pages, start=1):
+            try:
+                page_text = page.extract_text() or ""
+            except Exception as exc:
+                logger.warning("Failed extracting page %d from '%s': %s", idx, name, exc)
+                continue
+            if page_text.strip():
+                raw_pages.append((idx, page_text))
+
+        if not raw_pages:
+            return []
+
+        # Detect exact header/footer lines repeated across multiple pages.
+        repeated_lines: set[str] = set()
+        if len(raw_pages) >= 2:
+            edge_counts: Counter[str] = Counter()
+            for _, text in raw_pages:
+                non_empty = [ln.strip() for ln in text.splitlines() if ln.strip()]
+                if not non_empty:
+                    continue
+                candidates = {non_empty[0]}
+                if len(non_empty) > 1:
+                    candidates.add(non_empty[-1])
+                for cand in candidates:
+                    edge_counts[cand] += 1
+            repeated_lines = {ln for ln, count in edge_counts.items() if count >= 2}
+
+        page_docs: List[Document] = []
+        for page_num, text in raw_pages:
             lines = [
-                line for line in doc.page_content.split("\n")
-                if not _is_boilerplate(line)
+                ln for ln in text.splitlines()
+                if not _is_boilerplate(ln, repeated_lines=repeated_lines, page_num=page_num)
             ]
-            doc.page_content = "\n".join(lines).strip()
-            if doc.page_content:
-                cleaned.append(doc)
+            cleaned_text = "\n".join(lines).strip()
+            if cleaned_text:
+                page_docs.append(
+                    Document(
+                        page_content=cleaned_text,
+                        metadata={"page": page_num, "section": ""},
+                    )
+                )
 
-        chunks = self._char_splitter.split_documents(cleaned)
-        for chunk in chunks:
-            chunk.metadata["page"] = chunk.metadata.pop(
-                "page_number", chunk.metadata.get("page", 0)
-            )
-            chunk.metadata.setdefault("section", "")
-        return chunks
+        if not page_docs:
+            return []
+        return self._char_splitter.split_documents(page_docs)
 
     # ------------------------------------------------------------------
     # TXT
     # ------------------------------------------------------------------
 
     def _chunk_txt(self, file_path: str) -> List[Document]:
-        """Plain text: read with UTF-8 (replace errors), split by character."""
-        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
-            text = f.read()
+        text = _read_text_safe(file_path)
+        if not text.strip():
+            return []
         docs = [Document(page_content=text, metadata={"page": 0, "section": ""})]
         return self._char_splitter.split_documents(docs)
 
     # ------------------------------------------------------------------
-    # DOCX
+    # DOCX (stdlib XML parser preserving document order, headings & tables)
     # ------------------------------------------------------------------
 
     def _chunk_docx(self, file_path: str) -> List[Document]:
-        """
-        Word document: extract text via docx2txt (preserves paragraph structure),
-        then split by character with overlap.
-        Falls back to python-docx paragraph join if docx2txt is unavailable.
-        """
-        if DOCX2TXT_AVAILABLE:
-            loader = Docx2txtLoader(file_path)
-            raw_docs = loader.load()
-        else:
-            # python-docx fallback
-            import docx as _docx  # type: ignore
-            doc = _docx.Document(file_path)
-            text = "\n\n".join(p.text for p in doc.paragraphs if p.text.strip())
-            raw_docs = [Document(page_content=text, metadata={})]
+        name = os.path.basename(file_path)
+        try:
+            with zipfile.ZipFile(file_path, "r") as zf:
+                if "word/document.xml" not in zf.namelist():
+                    raise DocumentIngestionError(
+                        "corrupted",
+                        f"Invalid DOCX '{name}': missing word/document.xml.",
+                    )
+                xml_bytes = zf.read("word/document.xml")
+        except DocumentIngestionError:
+            raise
+        except PermissionError as exc:
+            raise DocumentIngestionError("permission", f"Permission denied reading '{name}'.") from exc
+        except (zipfile.BadZipFile, OSError) as exc:
+            raise DocumentIngestionError("corrupted", f"Corrupted DOCX '{name}': {exc}") from exc
 
-        chunks = self._char_splitter.split_documents(raw_docs)
-        for chunk in chunks:
-            chunk.metadata.setdefault("page", 0)
-            chunk.metadata.setdefault("section", "")
-        return chunks
+        try:
+            root = ET.fromstring(xml_bytes)
+        except ET.ParseError as exc:
+            raise DocumentIngestionError("corrupted", f"Malformed XML in DOCX '{name}': {exc}") from exc
 
-    # ------------------------------------------------------------------
-    # XLSX / XLS
-    # ------------------------------------------------------------------
+        body = root.find(f"{_W_NS}body")
+        if body is None:
+            return []
 
-    def _chunk_xlsx(self, file_path: str) -> List[Document]:
-        """
-        Excel workbook: each sheet is converted to a TSV-style text block.
-        Format: "[Sheet: <name>]\n<header row>\n<data rows...>"
+        heading_stack: List[Tuple[int, str]] = []
+        sections: List[Tuple[str, List[str]]] = []
+        current_blocks: List[str] = []
 
-        Each sheet becomes at least one Document. Sheets larger than
-        DOC_CHUNK_SIZE are further split by the character splitter.
-        Empty sheets are skipped.
-        """
-        wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
-        result: List[Document] = []
+        def _current_breadcrumb() -> str:
+            return " > ".join(title for _, title in heading_stack)
 
-        for sheet_idx, sheet_name in enumerate(wb.sheetnames):
-            ws = wb[sheet_name]
-            rows = []
-            for row in ws.iter_rows(values_only=True):
-                if any(c is not None for c in row):
-                    rows.append("\t".join(
-                        str(c) if c is not None else "" for c in row
-                    ))
+        def _flush_section() -> None:
+            if current_blocks:
+                sections.append((_current_breadcrumb(), list(current_blocks)))
+                current_blocks.clear()
 
-            if not rows:
-                continue  # skip empty sheets
+        for elem in body:
+            if elem.tag == f"{_W_NS}p":
+                text = _extract_xml_text(elem).strip()
+                if not text:
+                    continue
+                heading_level = _extract_docx_heading_level(elem)
+                if heading_level is not None:
+                    _flush_section()
+                    heading_stack[:] = [(lvl, t) for lvl, t in heading_stack if lvl < heading_level]
+                    heading_stack.append((heading_level, text))
+                    current_blocks.append(f"{'#' * min(heading_level, 6)} {text}")
+                else:
+                    current_blocks.append(text)
+            elif elem.tag == f"{_W_NS}tbl":
+                table_text = _extract_docx_table_tsv(elem)
+                if table_text:
+                    current_blocks.append(f"[Table]\n{table_text}")
 
-            text = f"[Sheet: {sheet_name}]\n" + "\n".join(rows)
-            sheet_doc = Document(
-                page_content=text,
-                metadata={"page": sheet_idx, "section": sheet_name},
+        _flush_section()
+
+        if not sections:
+            return []
+
+        raw_docs = [
+            Document(
+                page_content="\n\n".join(blocks),
+                metadata={"page": 0, "section": breadcrumb},
             )
-            # Split large sheets further
-            sub = self._char_splitter.split_documents([sheet_doc])
-            result.extend(sub)
-
-        wb.close()
-        return result
+            for breadcrumb, blocks in sections
+        ]
+        return self._char_splitter.split_documents(raw_docs)
 
     # ------------------------------------------------------------------
     # Generic fallback
     # ------------------------------------------------------------------
 
     def _chunk_generic(self, file_path: str) -> List[Document]:
-        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
-            text = f.read()
+        text = _read_text_safe(file_path)
+        if not text.strip():
+            return []
         docs = [Document(page_content=text, metadata={"page": 0, "section": ""})]
         return self._char_splitter.split_documents(docs)
 
 
 # ------------------------------------------------------------------
-# Helpers
+# DOCX XML helpers
 # ------------------------------------------------------------------
 
-def _is_boilerplate(line: str) -> bool:
-    """Return True for lines that are noise rather than content."""
-    stripped = line.strip()
-    if not stripped:
-        return False
-    if stripped.isdigit():
-        return True
-    lower = stripped.lower()
-    if lower.startswith("page ") and stripped[5:].strip().isdigit():
-        return True
-    noise_markers = ("www.", "http://", "https://", "©", "copyright", "all rights reserved")
-    return any(marker in lower for marker in noise_markers)
+
+def _extract_xml_text(elem: ET.Element) -> str:
+    parts: List[str] = []
+    for node in elem.iter():
+        if node.tag == f"{_W_NS}t" and node.text:
+            parts.append(node.text)
+        elif node.tag == f"{_W_NS}tab":
+            parts.append("\t")
+        elif node.tag == f"{_W_NS}br":
+            parts.append("\n")
+    return "".join(parts)
+
+
+def _extract_docx_heading_level(paragraph: ET.Element) -> int | None:
+    ppr = paragraph.find(f"{_W_NS}pPr")
+    if ppr is None:
+        return None
+    pstyle = ppr.find(f"{_W_NS}pStyle")
+    if pstyle is None:
+        return None
+    val = (pstyle.attrib.get(f"{_W_NS}val") or "").strip().lower()
+    if val == "title":
+        return 1
+    match = re.match(r"heading\s*([1-6])$", val)
+    if match:
+        return int(match.group(1))
+    return None
+
+
+def _extract_docx_table_tsv(tbl: ET.Element) -> str:
+    rows: List[str] = []
+    for tr in tbl.findall(f"{_W_NS}tr"):
+        cells: List[str] = []
+        for tc in tr.findall(f"{_W_NS}tc"):
+            cell_paras = [
+                _extract_xml_text(p).strip()
+                for p in tc.findall(f"{_W_NS}p")
+            ]
+            cell_text = " ".join(p for p in cell_paras if p).replace("\n", " ")
+            cells.append(cell_text)
+        if any(c for c in cells):
+            rows.append("\t".join(cells))
+    return "\n".join(rows)

@@ -21,6 +21,7 @@ from typing import List
 from langchain_core.documents import Document
 
 from app.rag.chunker import CodeChunker
+from app.services.fs_safety import safe_walk_files
 
 logger = logging.getLogger(__name__)
 
@@ -54,40 +55,33 @@ class RepoLoader:
         self.chunker = CodeChunker()
 
     def load_repo(self, repo_path: str) -> List[Document]:
-        repo_path = os.path.abspath(repo_path)
+        repo_path = os.path.realpath(repo_path)
         all_docs: List[Document] = []
 
-        for root, dirs, files in os.walk(repo_path):
-            dirs[:] = [d for d in dirs if d not in SKIP_DIR_NAMES]
+        for rel_path, full_path in safe_walk_files(repo_path, SKIP_DIR_NAMES):
+            if not full_path.endswith(".py"):
+                continue
 
-            for file in files:
-                if not file.endswith(".py"):
+            # Skip oversized files before reading into memory
+            try:
+                if os.path.getsize(full_path) > MAX_FILE_BYTES:
+                    logger.debug("Skipping oversized file: %s", full_path)
                     continue
+            except OSError as e:
+                logger.warning("Cannot stat file, skipping: %s — %s", full_path, e)
+                continue
 
-                full_path = os.path.join(root, file)
+            try:
+                with open(full_path, "r", encoding="utf-8") as f:
+                    code = f.read()
+            except (UnicodeDecodeError, OSError) as e:
+                logger.warning("Skipping unreadable file: %s — %s", full_path, e)
+                continue
 
-                # FIX: skip oversized files before reading into memory
-                try:
-                    if os.path.getsize(full_path) > MAX_FILE_BYTES:
-                        logger.debug("Skipping oversized file: %s", full_path)
-                        continue
-                except OSError as e:
-                    logger.warning("Cannot stat file, skipping: %s — %s", full_path, e)
-                    continue
+            if not code.strip():
+                continue
 
-                try:
-                    with open(full_path, "r", encoding="utf-8") as f:
-                        code = f.read()
-                except UnicodeDecodeError as e:
-                    logger.warning("Skipping non-UTF-8 file: %s — %s", full_path, e)
-                    continue
-
-                if not code.strip():
-                    continue
-
-                # FIX: use relative path as file identifier for portability
-                rel_path = os.path.relpath(full_path, repo_path)
-                docs = self.chunker.chunk_code(code, rel_path)
-                all_docs.extend(docs)
+            docs = self.chunker.chunk_code(code, rel_path)
+            all_docs.extend(docs)
 
         return all_docs

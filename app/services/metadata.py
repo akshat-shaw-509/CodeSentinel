@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from typing import Iterable, Optional
 
 from app.db import get_session
-from app.db_models import IndexedSource, QueryLog
+from app.db_models import IndexedFile, IndexedSource, QueryLog
 
 logger = logging.getLogger(__name__)
 
@@ -81,14 +81,8 @@ def find_existing_doc_by_hash(content_hash: str) -> Optional[dict]:
     return None
 
 
-def record_indexed_source(
-    source_type: str, name: str, identifier: str, content_hash: str, chunk_count: int
-) -> int:
-    """
-    Insert a new version row for this (source_type, name) pair.
-    Returns the assigned version number (1 if this name has never been
-    indexed before, otherwise previous_version + 1).
-    """
+def get_next_source_version(source_type: str, name: str) -> int:
+    """Return the next version number (previous + 1, or 1 if never indexed)."""
     try:
         with get_session() as session:
             prev = (
@@ -97,7 +91,34 @@ def record_indexed_source(
                 .order_by(IndexedSource.version.desc())
                 .first()
             )
-            version = (prev.version + 1) if prev else 1
+            return (prev.version + 1) if prev else 1
+    except Exception:
+        logger.exception("failed to look up next version for %s/%s", source_type, name)
+        return 1
+
+
+def record_indexed_source(
+    source_type: str,
+    name: str,
+    identifier: str,
+    content_hash: str,
+    chunk_count: int,
+    version: Optional[int] = None,
+) -> int:
+    """
+    Insert a new version row for this (source_type, name) pair.
+    Uses ``version`` if provided, otherwise assigns previous_version + 1.
+    """
+    try:
+        with get_session() as session:
+            if version is None:
+                prev = (
+                    session.query(IndexedSource)
+                    .filter_by(source_type=source_type, name=name)
+                    .order_by(IndexedSource.version.desc())
+                    .first()
+                )
+                version = (prev.version + 1) if prev else 1
             session.add(
                 IndexedSource(
                     source_type=source_type,
@@ -113,7 +134,138 @@ def record_indexed_source(
             return version
     except Exception:
         logger.exception("failed to persist indexed-source metadata")
-        return 1
+        return version or 1
+
+
+# ── IndexedFile (per-file incremental tracking) ──────────────────────────────
+
+
+def get_indexed_files(repo_root: str) -> dict[str, dict]:
+    """Return {rel_path: metadata_dict} for all active indexed files in ``repo_root``."""
+    try:
+        with get_session() as session:
+            rows = (
+                session.query(IndexedFile)
+                .filter_by(repo_root=repo_root)
+                .all()
+            )
+            return {
+                r.rel_path: {
+                    "rel_path": r.rel_path,
+                    "content_hash": r.content_hash,
+                    "file_size": r.file_size,
+                    "mtime": r.mtime,
+                    "chunk_count": r.chunk_count,
+                    "version": r.version,
+                    "generation": r.generation,
+                    "pipeline_version": r.pipeline_version or "",
+                    "status": r.status,
+                }
+                for r in rows
+            }
+    except Exception:
+        logger.exception("failed to read indexed_files for %s", repo_root)
+        return {}
+
+
+def upsert_indexed_files(repo_root: str, records: Iterable[dict]) -> None:
+    """Insert or update per-file metadata rows atomically for ``repo_root``."""
+    items = list(records)
+    if not items:
+        return
+    now = datetime.now(timezone.utc)
+    try:
+        with get_session() as session:
+            existing_map = {
+                r.rel_path: r
+                for r in session.query(IndexedFile).filter_by(repo_root=repo_root).all()
+            }
+            for rec in items:
+                rel_path = rec["rel_path"]
+                row = existing_map.get(rel_path)
+                if row is None:
+                    row = IndexedFile(
+                        repo_root=repo_root,
+                        rel_path=rel_path,
+                        content_hash=rec["content_hash"],
+                        file_size=int(rec.get("file_size", 0)),
+                        mtime=float(rec.get("mtime", 0.0)),
+                        chunk_count=int(rec.get("chunk_count", 0)),
+                        version=int(rec.get("version", 1)),
+                        generation=str(rec.get("generation", "")),
+                        pipeline_version=str(rec.get("pipeline_version", "")),
+                        status=str(rec.get("status", "active")),
+                        indexed_at=now,
+                    )
+                    session.add(row)
+                    existing_map[rel_path] = row
+                else:
+                    row.content_hash = rec["content_hash"]
+                    row.file_size = int(rec.get("file_size", 0))
+                    row.mtime = float(rec.get("mtime", 0.0))
+                    row.chunk_count = int(rec.get("chunk_count", 0))
+                    row.version = int(rec.get("version", row.version + 1))
+                    row.generation = str(rec.get("generation", ""))
+                    row.pipeline_version = str(rec.get("pipeline_version", ""))
+                    row.status = str(rec.get("status", "active"))
+                    row.indexed_at = now
+            session.commit()
+    except Exception:
+        logger.exception("failed to upsert indexed_files for %s", repo_root)
+
+
+def delete_indexed_files(repo_root: str, rel_paths: Iterable[str]) -> int:
+    """Delete per-file metadata rows for removed files inside ``repo_root``."""
+    paths = list(rel_paths)
+    if not paths:
+        return 0
+    try:
+        with get_session() as session:
+            deleted = (
+                session.query(IndexedFile)
+                .filter(
+                    IndexedFile.repo_root == repo_root,
+                    IndexedFile.rel_path.in_(paths),
+                )
+                .delete(synchronize_session=False)
+            )
+            session.commit()
+            return int(deleted or 0)
+    except Exception:
+        logger.exception("failed to delete indexed_files for %s", repo_root)
+        return 0
+
+
+def replace_indexed_files(repo_root: Optional[str], records: Iterable[dict]) -> None:
+    """Replace all indexed_files rows (optionally scoped to one repo_root) after a full reset."""
+    now = datetime.now(timezone.utc)
+    try:
+        with get_session() as session:
+            if repo_root is None:
+                session.query(IndexedFile).delete(synchronize_session=False)
+            else:
+                session.query(IndexedFile).filter_by(repo_root=repo_root).delete(
+                    synchronize_session=False
+                )
+            for rec in records:
+                session.add(
+                    IndexedFile(
+                        repo_root=rec["repo_root"],
+                        rel_path=rec["rel_path"],
+                        content_hash=rec["content_hash"],
+                        file_size=int(rec.get("file_size", 0)),
+                        mtime=float(rec.get("mtime", 0.0)),
+                        chunk_count=int(rec.get("chunk_count", 0)),
+                        version=int(rec.get("version", 1)),
+                        generation=str(rec.get("generation", "")),
+                        pipeline_version=str(rec.get("pipeline_version", "")),
+                        status=str(rec.get("status", "active")),
+                        indexed_at=now,
+                    )
+                )
+            session.commit()
+    except Exception:
+        logger.exception("failed to replace indexed_files")
 
 
 def get_latest_code_repo_root() -> Optional[str]:
