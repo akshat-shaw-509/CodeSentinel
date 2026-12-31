@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -89,12 +90,31 @@ _current_trace_var: ContextVar[Optional["RequestTrace"]] = ContextVar(
 )
 
 
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def sanitize_request_id(request_id: Optional[str]) -> str:
+    """
+    Validate an incoming X-Request-ID header.
+    Allows only 1–64 chars from ``[A-Za-z0-9._-]`` (rejects CR/LF, spaces,
+    control chars, and oversized values) and generates a server-side ID otherwise.
+    """
+    if request_id is None:
+        return uuid.uuid4().hex[:16]
+    if "\r" in request_id or "\n" in request_id:
+        return uuid.uuid4().hex[:16]
+    candidate = request_id.strip()
+    if not candidate or not _REQUEST_ID_RE.match(candidate):
+        return uuid.uuid4().hex[:16]
+    return candidate
+
+
 def get_request_id() -> str:
     return _request_id_var.get()
 
 
 def set_request_id(request_id: Optional[str] = None):
-    rid = (request_id or "").strip() or uuid.uuid4().hex[:16]
+    rid = sanitize_request_id(request_id)
     return _request_id_var.set(rid), rid
 
 
@@ -282,6 +302,26 @@ class StructuredLogFormatter(logging.Formatter):
         return json.dumps(payload)
 
 
+class RedactingLogFilter(logging.Filter):
+    """Redact known secrets and strip CR/LF characters before logs are emitted."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            from app.guardrails import redact_secrets
+
+            message = record.getMessage()
+            redacted, _ = redact_secrets(message)
+            # Only neutralize CR/LF in single-line text logs; keep message intact otherwise.
+            if config.LOG_FORMAT != "json":
+                redacted = redacted.replace("\r", "\\r").replace("\n", "\\n")
+            if redacted != message:
+                record.msg = redacted
+                record.args = ()
+        except Exception:
+            pass
+        return True
+
+
 def configure_logging() -> None:
     """Configure root logging once based on LOG_FORMAT and LOG_LEVEL."""
     root = logging.getLogger()
@@ -297,8 +337,11 @@ def configure_logging() -> None:
         formatter = logging.Formatter(
             "%(asctime)s %(levelname)s [%(name)s] %(message)s"
         )
+    redacting_filter = RedactingLogFilter()
     for handler in root.handlers:
         handler.setFormatter(formatter)
+        if not any(isinstance(f, RedactingLogFilter) for f in handler.filters):
+            handler.addFilter(redacting_filter)
 
 
 def tracing_status() -> Dict[str, Any]:

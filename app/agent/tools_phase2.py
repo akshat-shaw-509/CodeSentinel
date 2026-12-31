@@ -1,22 +1,19 @@
 """
-Phase 2 read-only agent tools (Layer 4).
+Read-only AST and indexed-document agent tools (Layer 4).
 
-Extends Phase 1 with:
-- Code structure & dependency tools (Python ``ast``, path-sandboxed):
+Code structure & import tools (Python ``ast``, path-sandboxed):
     * get_file_outline
     * find_callers
-    * find_imports
-- Indexed document inspection tools (Chroma metadata queries, work even after
-  temporary upload files are deleted):
+    * find_imports         (absolute + resolved relative imports, numeric line sort)
+Indexed document inspection tools (Chroma metadata queries):
     * list_doc_sections
     * read_doc_section
-    * query_excel_sheet
 """
 from __future__ import annotations
 
 import ast
 import os
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from langchain_core.tools import BaseTool, tool
 from pydantic import BaseModel, Field
@@ -24,27 +21,62 @@ from pydantic import BaseModel, Field
 from app.agent.tools import _resolve_safe_path, _truncate
 from app.config import config
 from app.rag.vectordb import get_vector_store
+from app.services.fs_safety import safe_walk_files
 from app.services.metadata import get_latest_code_repo_root
 from app.services.repo_loader import MAX_FILE_BYTES, SKIP_DIR_NAMES
+
+_MAX_REPO_FILES_SCANNED = 500
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 
+def _int_or_zero(value) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _page_sort_key(value) -> Tuple[int, int, str]:
+    """Sort numeric pages numerically (2 before 10) without crashing on mixed types."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return (0, value, "")
+    try:
+        return (0, int(str(value).strip()), "")
+    except (TypeError, ValueError):
+        return (1, 0, str(value))
+
+
+def _resolve_relative_module(rel_path: str, level: int, module: Optional[str]) -> str:
+    """Resolve a Python relative import (``node.level > 0``) to a dotted module name."""
+    norm = (rel_path or "").replace("\\", "/")
+    parts = norm.split("/")
+    if not parts:
+        return module or ""
+    pkg_parts = parts[:-1]
+    if level > 1:
+        ascend = level - 1
+        pkg_parts = pkg_parts[:-ascend] if ascend <= len(pkg_parts) else []
+    if module:
+        pkg_parts = pkg_parts + module.split(".")
+    return ".".join(p for p in pkg_parts if p)
+
+
 def _iter_python_files(repo_root: str):
-    """Yield (rel_path, full_path) for readable .py files under repo_root."""
-    for root, dirs, files in os.walk(repo_root):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIR_NAMES)
-        for fname in sorted(files):
-            if not fname.endswith(".py"):
+    """Yield up to _MAX_REPO_FILES_SCANNED safe, non-symlink .py files under repo_root."""
+    count = 0
+    for rel_path, full_path in safe_walk_files(repo_root, SKIP_DIR_NAMES):
+        if not os.path.basename(full_path).endswith(".py"):
+            continue
+        try:
+            if os.path.getsize(full_path) > MAX_FILE_BYTES:
                 continue
-            full_path = os.path.join(root, fname)
-            try:
-                if os.path.getsize(full_path) > MAX_FILE_BYTES:
-                    continue
-            except OSError:
-                continue
-            rel_path = os.path.relpath(full_path, repo_root).replace("\\", "/")
-            yield rel_path, full_path
+        except OSError:
+            continue
+        count += 1
+        if count > _MAX_REPO_FILES_SCANNED:
+            break
+        yield rel_path.replace("\\", "/"), full_path
 
 
 def _parse_python_ast(full_path: str, label: str) -> tuple[Optional[ast.Module], Optional[str], List[str]]:
@@ -124,22 +156,15 @@ class ReadDocSectionArgs(BaseModel):
     page: Optional[int] = Field(
         default=None,
         ge=0,
-        description="Optional page number (PDF) or sheet index (XLSX).",
+        description="Optional 1-based page number (PDF).",
     )
     section: Optional[str] = Field(
         default=None,
-        description="Optional section breadcrumb substring (Markdown) or sheet name (XLSX).",
+        description="Optional section breadcrumb substring (Markdown/DOCX).",
     )
 
 
-class QueryExcelSheetArgs(BaseModel):
-    doc_id: str = Field(..., min_length=1, description="Indexed Excel document identifier.")
-    sheet_name: str = Field(..., min_length=1, description="Exact or partial sheet name.")
-    row_start: int = Field(default=1, ge=1, description="1-based data row start (after header).")
-    row_end: int = Field(default=50, ge=1, description="1-based inclusive data row end.")
-
-
-# ── Code structure & dependency tools ────────────────────────────────────────
+# ── Code structure & import tools ────────────────────────────────────────────
 
 
 @tool(args_schema=GetFileOutlineArgs)
@@ -237,23 +262,30 @@ def find_imports(file: Optional[str] = None, module: Optional[str] = None) -> st
         if not target.endswith(".py"):
             return f"Error: find_imports supports .py files only (got '{file}')."
 
+        rel_file = os.path.relpath(target, os.path.realpath(repo_root)).replace("\\", "/")
         tree, parse_err, _ = _parse_python_ast(target, file)
         if parse_err or tree is None:
             return parse_err or "Error parsing file."
 
-        imports: List[str] = []
+        imports: List[Tuple[int, str]] = []
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    imports.append(f"- line {node.lineno}: import {alias.name}")
+                    imports.append((node.lineno, f"- line {node.lineno}: import {alias.name}"))
             elif isinstance(node, ast.ImportFrom):
-                mod = ("." * node.level) + (node.module or "")
+                raw_mod = ("." * node.level) + (node.module or "")
                 names = ", ".join(alias.name for alias in node.names)
-                imports.append(f"- line {node.lineno}: from {mod} import {names}")
+                if node.level > 0:
+                    resolved = _resolve_relative_module(rel_file, node.level, node.module)
+                    suffix = f"  (resolved: {resolved})" if resolved else ""
+                    imports.append((node.lineno, f"- line {node.lineno}: from {raw_mod} import {names}{suffix}"))
+                else:
+                    imports.append((node.lineno, f"- line {node.lineno}: from {raw_mod} import {names}"))
 
         if not imports:
             return f"No imports found in '{file}'."
-        return _truncate(f"Imports in {file}:\n" + "\n".join(sorted(imports)))
+        imports.sort(key=lambda pair: (pair[0], pair[1]))
+        return _truncate(f"Imports in {file}:\n" + "\n".join(text for _, text in imports))
 
     needle = (module or "").strip()
     cap = config.TOOL_MAX_GREP_MATCHES
@@ -270,12 +302,20 @@ def find_imports(file: Optional[str] = None, module: Optional[str] = None) -> st
                         matched_line = f"{rel_path}:{node.lineno}: import {alias.name}"
                         break
             elif isinstance(node, ast.ImportFrom):
-                mod_name = node.module or ""
-                if mod_name == needle or mod_name.startswith(needle + ".") or any(
-                    a.name == needle for a in node.names
+                resolved_mod = (
+                    _resolve_relative_module(rel_path, node.level, node.module)
+                    if node.level > 0
+                    else (node.module or "")
+                )
+                raw_mod = ("." * node.level) + (node.module or "")
+                if (
+                    resolved_mod == needle
+                    or resolved_mod.startswith(needle + ".")
+                    or any(a.name == needle for a in node.names)
                 ):
                     names = ", ".join(a.name for a in node.names)
-                    matched_line = f"{rel_path}:{node.lineno}: from {mod_name} import {names}"
+                    resolved_note = f"  (resolved: {resolved_mod})" if node.level > 0 and resolved_mod else ""
+                    matched_line = f"{rel_path}:{node.lineno}: from {raw_mod} import {names}{resolved_note}"
             if matched_line:
                 hits.append(matched_line)
                 if len(hits) >= cap:
@@ -307,7 +347,10 @@ def list_doc_sections(doc_id: str) -> str:
             seen[key] = seen.get(key, 0) + 1
 
         lines = []
-        for (page, section), count in sorted(seen.items(), key=lambda x: (str(x[0][0]), x[0][1])):
+        for (page, section), count in sorted(
+            seen.items(),
+            key=lambda x: (_page_sort_key(x[0][0]), x[0][1]),
+        ):
             sec_label = f' | §"{section}"' if section else ""
             lines.append(f"- page/sheet {page}{sec_label} ({count} chunk(s))")
         return _truncate(f"Sections in {filename} (doc_id={doc_id}):\n" + "\n".join(lines))
@@ -343,7 +386,13 @@ def read_doc_section(
                 f"(page={page}, section={section!r})."
             )
 
-        selected.sort(key=lambda x: (x[1].get("page", 0), str(x[1].get("section", ""))))
+        selected.sort(
+            key=lambda x: (
+                _page_sort_key(x[1].get("page", 0)),
+                str(x[1].get("section", "")),
+                _int_or_zero(x[1].get("chunk_index", 0)),
+            )
+        )
         parts = []
         for idx, (doc_text, m) in enumerate(selected, start=1):
             sec_label = f' | §"{m.get("section")}"' if m.get("section") else ""
@@ -354,77 +403,12 @@ def read_doc_section(
         return f"Error reading document '{doc_id}': {exc}"
 
 
-@tool(args_schema=QueryExcelSheetArgs)
-def query_excel_sheet(
-    doc_id: str,
-    sheet_name: str,
-    row_start: int = 1,
-    row_end: int = 50,
-) -> str:
-    """Read structured header + row slices from an indexed Excel sheet chunk."""
-    if row_end < row_start:
-        return "Error: row_end must be greater than or equal to row_start."
-
-    try:
-        docs, metas, err = _get_doc_chunks(doc_id)
-        if err:
-            return err
-
-        needle = sheet_name.strip().lower()
-        sheet_chunks: List[str] = []
-        matched_name = ""
-        for doc_text, meta in zip(docs, metas):
-            sec = str((meta or {}).get("section", ""))
-            if needle in sec.lower():
-                matched_name = matched_name or sec
-                sheet_chunks.append(doc_text)
-
-        if not sheet_chunks:
-            return f"No sheet matching '{sheet_name}' found in doc_id='{doc_id}'."
-
-        all_lines: List[str] = []
-        for chunk in sheet_chunks:
-            for line in chunk.splitlines():
-                if line.startswith("[Sheet: ") and line.endswith("]"):
-                    continue
-                if line.strip():
-                    all_lines.append(line)
-
-        if not all_lines:
-            return f"Sheet '{matched_name}' contains no rows."
-
-        header = all_lines[0]
-        data_rows = all_lines[1:]
-        max_rows = min(config.TOOL_MAX_READ_LINES, 100)
-        effective_end = min(row_end, row_start + max_rows - 1, len(data_rows))
-
-        if row_start > len(data_rows):
-            return (
-                f"Error: row_start {row_start} exceeds sheet data rows ({len(data_rows)}). "
-                f"Header: {header}"
-            )
-
-        slice_lines = [
-            f"{idx}: {data_rows[idx - 1]}"
-            for idx in range(row_start, effective_end + 1)
-        ]
-        summary = (
-            f"Sheet: {matched_name} (rows {row_start}–{effective_end} of {len(data_rows)})\n"
-            f"Header: {header}\n"
-            + "\n".join(slice_lines)
-        )
-        return _truncate(summary)
-    except Exception as exc:
-        return f"Error querying Excel sheet '{sheet_name}' in doc_id='{doc_id}': {exc}"
-
-
 def get_phase2_tools() -> List[BaseTool]:
-    """Return all Phase 2 read-only code and document inspection tools."""
+    """Return read-only code structure/import and document inspection tools."""
     return [
         get_file_outline,
         find_callers,
         find_imports,
         list_doc_sections,
         read_doc_section,
-        query_excel_sheet,
     ]

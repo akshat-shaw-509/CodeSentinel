@@ -17,7 +17,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="CodeSentinel",
-    description="CodeSentinel is a code analysis tool that helps developers identify potential security vulnerabilities and code quality issues in their codebase.",
+    description="Grounded code and document RAG assistant with hybrid retrieval (BM25 + Vector RRF), CrossEncoder reranking, and a single bounded tool-using agent.",
     version="1.0.0",
     lifespan=lifespan,
 )

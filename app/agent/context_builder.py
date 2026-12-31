@@ -1,11 +1,11 @@
 """
 ContextBuilder — Context Fusion
 Converts a ranked list of Documents into a single context string that
-the ReviewAgent can reason over.
+the tool-using answer agent can reason over.
 
 Design goals:
 - Clear chunk boundaries  : prevent the LLM from bleeding meaning across chunks
-- Rich source attribution : file, line range, function/class name, sheet, section
+- Rich source attribution : file, line range, function/class name, page, section
 - Truncation safety       : each chunk is capped at MAX_CHARS_PER_CHUNK to keep
                             total context within the model's context window
 - Order signal            : chunks are numbered in reranked order (1 = most relevant)
@@ -30,12 +30,13 @@ def build_context(docs: List[Document]) -> str:
     if not docs:
         return "(no context retrieved)"
 
+    max_chars = max(100, config.MAX_CHARS_PER_CHUNK)
     parts = []
     for rank, doc in enumerate(docs, start=1):
         meta = doc.metadata
         header = _format_header(rank, meta)
-        content = doc.page_content[:MAX_CHARS_PER_CHUNK]
-        if len(doc.page_content) > MAX_CHARS_PER_CHUNK:
+        content = doc.page_content[:max_chars]
+        if len(doc.page_content) > max_chars:
             content += "\n… [truncated]"
         parts.append(f"{header}\n{content}")
 
@@ -46,15 +47,15 @@ def _format_header(rank: int, meta: dict) -> str:
     """Build a human-readable header line for a single chunk."""
     if meta.get("source_type") == "doc":
         filename = meta.get("filename", "unknown")
-        page     = meta.get("page", "?")
-        section  = meta.get("section", "")
+        page = meta.get("page", "?")
+        section = meta.get("section", "")
         section_str = f' | §"{section}"' if section else ""
         return f"[{rank}] {filename} | page {page}{section_str}"
     else:
-        file_     = meta.get("file", "unknown")
-        kind      = meta.get("kind", "block")
-        name      = meta.get("name", "")
-        start     = meta.get("start_line", "?")
-        end       = meta.get("end_line", "?")
-        name_str  = f": {name}" if name else ""
+        file_ = meta.get("file", "unknown")
+        kind = meta.get("kind", "block")
+        name = meta.get("name", "")
+        start = meta.get("start_line", "?")
+        end = meta.get("end_line", "?")
+        name_str = f": {name}" if name else ""
         return f"[{rank}] {file_} | {kind}{name_str} | lines {start}–{end}"

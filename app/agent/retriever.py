@@ -1,95 +1,76 @@
 """
-RetrieverAgent — Multi-Route Retrieval
-Upgrades over basic RAG:
-
-1. Iterative / Multi-hop Retrieval
-   Each sub-query from the Planner (including the HyDE passage and the
-   rewritten query) is issued independently. Results are deduplicated and
-   merged before reranking.
-
-2. Source-Adaptive Routing
-   - source_type=None   → hybrid search across code + docs
-   - source_type="code" → filter_search restricted to code chunks
-   - source_type="doc"  → filter_search restricted to doc chunks
-   The BM25 corpus is pre-filtered to match the Chroma filter, so both
-   retrieval legs see the same universe of documents.
-
-3. Intent-Adaptive Retrieval (app/agent/intent_routing.py)
-   The Planner's classified intent selects BM25/vector weights and a
-   fetch-pool size multiplier — narrow lookups (find_definition,
-   find_config) lean on exact keyword match with a tight pool; broad
-   reasoning intents (trace_logic, compare_implementations,
-   summarize_module) lean on semantic similarity with a wider pool.
-
-4. Expanded Retrieval Pool (RETRIEVER_FETCH_K >> RERANKER_TOP_K)
-   The retriever deliberately fetches more candidates than the final answer
-   needs (RETRIEVER_FETCH_K, default 20) so the reranker has a meaningful
-   pool to re-order.  The reranker then cuts this down to RERANKER_TOP_K.
-
-5. Deduplication
-   Code chunks deduplicated on (file, start_line).
-   Doc chunks deduplicated on (doc_id, page, section).
+RetrieverAgent — Single Global Hybrid Retrieval
+Uses one configurable hybrid configuration (ChromaDB vector + BM25 via RRF)
+across all query types, with an expanded candidate pool for CrossEncoder
+reranking. No HyDE, no automatic query expansion, no intent weight tables.
 """
-from typing import List, Optional
+import hashlib
+from typing import List, Optional, Tuple
 
 from langchain_core.documents import Document
 
-from app.agent.intent_routing import get_retrieval_params
 from app.config import config
 from app.rag.vectordb import get_vector_store
+
+
+def normalized_hybrid_weights(
+    bm25_weight: Optional[float] = None,
+    vector_weight: Optional[float] = None,
+) -> Tuple[float, float]:
+    """Validate and normalize global BM25 / vector weights so they sum to 1.0."""
+    raw_b = config.BM25_WEIGHT if bm25_weight is None else bm25_weight
+    raw_v = config.VECTOR_WEIGHT if vector_weight is None else vector_weight
+    bw = max(0.0, float(raw_b))
+    vw = max(0.0, float(raw_v))
+    if bw == 0.0 and vw == 0.0:
+        return (0.0, 1.0)
+    total = bw + vw
+    return (bw / total, vw / total)
 
 
 class RetrieverAgent:
     def __init__(self):
         self.vectordb = get_vector_store()
-    # Public API
 
     def retrieve(
         self,
         query: str,
         source_type: Optional[str] = None,
-        intent: Optional[str] = None,
+        k: Optional[int] = None,
     ) -> List[Document]:
-        """
-        Single-query retrieval with expanded fetch pool.
-        Fetches RETRIEVER_FETCH_K (default 20), scaled by the intent's
-        fetch_k_multiplier, for the reranker to re-order.
-        """
-        params = get_retrieval_params(intent)
-        k = max(1, round(config.RETRIEVER_FETCH_K * params.fetch_k_multiplier))
+        """Retrieve candidates using global hybrid weights and expanded pool."""
+        fetch_k = max(1, config.RETRIEVER_FETCH_K if k is None else k)
+        bw, vw = normalized_hybrid_weights()
 
         if source_type:
             return self.vectordb.filter_search(
-                query, source_type=source_type, k=k,
-                bm25_weight=params.bm25_weight, vector_weight=params.vector_weight,
+                query,
+                source_type=source_type,
+                k=fetch_k,
+                bm25_weight=bw,
+                vector_weight=vw,
             )
         return self.vectordb.search(
-            query, k=k,
-            bm25_weight=params.bm25_weight, vector_weight=params.vector_weight,
+            query,
+            k=fetch_k,
+            bm25_weight=bw,
+            vector_weight=vw,
         )
 
     def retrieve_multi(
         self,
-        sub_queries: List[str],
+        queries: List[str],
         source_type: Optional[str] = None,
-        intent: Optional[str] = None,
+        k: Optional[int] = None,
     ) -> List[Document]:
-        """
-        Multi-hop retrieval: run every sub-query (including HyDE passage and
-        rewritten query) and merge results with deduplication.
-
-        The merge order is first-appearance: a chunk that appears in the
-        results of sub-query #1 keeps its early position even if it also
-        appears in sub-query #3. This preserves the signal from higher-ranked
-        sub-queries while still surfacing diversity from later ones.
-        """
+        """Run one or more queries and merge unique documents in first-seen order."""
         seen: set = set()
         results: List[Document] = []
 
-        for q in sub_queries:
+        for q in queries:
             if not q or not q.strip():
                 continue
-            docs = self.retrieve(q.strip(), source_type=source_type, intent=intent)
+            docs = self.retrieve(q.strip(), source_type=source_type, k=k)
             for doc in docs:
                 key = _dedup_key(doc)
                 if key not in seen:
@@ -98,17 +79,28 @@ class RetrieverAgent:
 
         return results
 
-# ------------------------------------------------------------------
-# Helpers
-# ------------------------------------------------------------------
 
 def _dedup_key(doc: Document) -> tuple:
     """
-    Stable deduplication key that works for both code and doc chunks.
+    Stable deduplication key for code and document chunks.
     Code chunks key on (file, start_line).
-    Doc chunks key on (doc_id, page, section).
+    Doc chunks key on (doc_id, page, section, chunk_index), with a short
+    content-digest fallback so legacy chunks without chunk_index never collide.
     """
     meta = doc.metadata
     if meta.get("source_type") == "doc":
-        return ("doc", meta.get("doc_id", ""), meta.get("page", 0), meta.get("section", ""))
+        disambiguator = (
+            meta["chunk_index"]
+            if "chunk_index" in meta
+            else hashlib.blake2b(
+                (doc.page_content or "").encode("utf-8"), digest_size=8
+            ).hexdigest()
+        )
+        return (
+            "doc",
+            meta.get("doc_id", ""),
+            meta.get("page", 0),
+            meta.get("section", ""),
+            disambiguator,
+        )
     return ("code", meta.get("file", ""), meta.get("start_line", 0))

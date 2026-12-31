@@ -21,10 +21,8 @@ from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 PROMPTS_DIR = Path(__file__).parent
 
 PROMPT_VERSIONS = {
-    "planner": "2.0.0",
-    "reviewer": "2.0.0",
+    "researcher": "2.0.0",
     "reranker": "2.0.0",
-    "researcher": "1.1.0",
 }
 
 
@@ -53,16 +51,33 @@ def load_prompt(name: str) -> PromptTemplate:
     )
 
 
+DELIMITER_TAGS = (
+    "system",
+    "user_query",
+    "retrieved_context",
+    "followup_queries",
+    "passages",
+    "tool_result",
+)
+
+
 def wrap_untrusted(tag: str, text: str) -> str:
     """
-    Wrap untrusted input (user query, retrieved code/docs, passages) in an
-    XML-style delimiter tag and neutralize embedded matching tags so untrusted
-    content cannot close the boundary and impersonate instructions.
+    Wrap untrusted input (user query, retrieved code/docs, passages, tool output)
+    in an XML-style delimiter tag, redact known secret patterns, and neutralize
+    all known structural delimiter tags so untrusted content cannot escape its
+    boundary or impersonate sibling sections.
     """
+    from app.guardrails import redact_secrets
+
+    redacted, _ = redact_secrets(text or "")
+    all_tags = {t.lower() for t in DELIMITER_TAGS}
+    all_tags.add(tag.lower())
+    alt = "|".join(re.escape(t) for t in sorted(all_tags))
     safe_text = re.sub(
-        rf"<(\s*/?\s*{re.escape(tag)}\b)",
+        rf"<(\s*/?\s*(?:{alt})\b)",
         r"&lt;\1",
-        text,
+        redacted,
         flags=re.IGNORECASE,
     )
     return f"<{tag}>\n{safe_text}\n</{tag}>"

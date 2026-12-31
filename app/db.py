@@ -7,7 +7,7 @@ import logging
 import os
 from contextlib import contextmanager
 
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import declarative_base, sessionmaker
 
@@ -37,8 +37,17 @@ _connect_args = (
 engine = create_engine(
     config.DATABASE_URL,
     connect_args=_connect_args,
-    future=True
+    future=True,
+    pool_pre_ping=not config.DATABASE_URL.startswith("sqlite"),
 )
+
+if config.DATABASE_URL.startswith("sqlite"):
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragmas(dbapi_connection, _connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.close()
 
 SessionLocal = sessionmaker(
     bind=engine,
@@ -79,12 +88,28 @@ def _ensure_query_log_columns() -> None:
             logger.info("Migrated query_logs: added column %s", name)
 
 
+def _ensure_indexed_file_columns() -> None:
+    """Safely add pipeline_version column to an existing indexed_files table."""
+    inspector = inspect(engine)
+    if "indexed_files" not in inspector.get_table_names():
+        return
+    existing = {col["name"] for col in inspector.get_columns("indexed_files")}
+    if "pipeline_version" in existing:
+        return
+    with engine.begin() as conn:
+        conn.execute(
+            text("ALTER TABLE indexed_files ADD COLUMN pipeline_version VARCHAR(32) NOT NULL DEFAULT ''")
+        )
+        logger.info("Migrated indexed_files: added column pipeline_version")
+
+
 def init_db() -> None:
     """Create database tables if they do not exist."""
     from app import db_models  # noqa: F401 - register ORM models on Base.metadata
 
     Base.metadata.create_all(bind=engine)
     _ensure_query_log_columns()
+    _ensure_indexed_file_columns()
 
     logger.info(
         "Persistent metadata store ready at %s",

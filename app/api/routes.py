@@ -1,10 +1,11 @@
 import json
 import os
 import re
+import secrets
 import time
 from typing import Optional
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
@@ -14,10 +15,41 @@ from app.guardrails import check_query_input, redact_secrets
 from app.observability import end_trace, metrics, start_trace, tracing_status
 from app.rag.doc_chunker import SUPPORTED_EXTENSIONS
 from app.rag.vectordb import get_vector_store
-from app.services.indexing import index_code_repository, index_document
+from app.services.indexing import (
+    index_code_repository_with_stats,
+    index_document,
+)
 from app.services.metadata import get_observability_summary, log_query
 
 router = APIRouter()
+
+
+def require_api_key(
+    x_api_key: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+) -> None:
+    """
+    Simple constant-time API-key auth.
+    Enforced whenever CODESENTINEL_API_KEY is configured in the environment.
+    Accepts either ``X-API-Key: <key>`` or ``Authorization: Bearer <key>``.
+    """
+    expected = config.CODESENTINEL_API_KEY
+    if not expected:
+        return
+
+    provided = (x_api_key or "").strip()
+    if not provided and authorization:
+        scheme, _, token = authorization.partition(" ")
+        if scheme.lower() == "bearer":
+            provided = token.strip()
+
+    if not provided:
+        raise HTTPException(status_code=401, detail="API key required.")
+    if not secrets.compare_digest(provided, expected):
+        raise HTTPException(status_code=403, detail="Invalid API key.")
+
+
+_auth_deps = [Depends(require_api_key)]
 
 
 # ── Request models ────────────────────────────────────────────────────────────
@@ -31,6 +63,10 @@ class QueryRequest(BaseModel):
 
 class IndexLocalRequest(BaseModel):
     repo_path: str = Field(..., min_length=1)
+    reset: bool = Field(
+        default=False,
+        description="When false (default), replaces only code chunks and preserves indexed docs.",
+    )
 
 class IndexDocumentRequest(BaseModel):
     file_path: str = Field(..., min_length=1)
@@ -43,7 +79,7 @@ def health():
     return {"status": "ok", "service": "CodeSentinel"}
 
 
-@router.get("/stats")
+@router.get("/stats", dependencies=_auth_deps)
 def stats():
     store = get_vector_store()
     total = store.count()
@@ -74,7 +110,7 @@ def stats():
 
 # ── Persisted metadata endpoints ─────────────────────────────────────────────
 
-@router.get("/sources")
+@router.get("/sources", dependencies=_auth_deps)
 def list_sources(limit: int = 50):
     """
     Version history of everything ever indexed (survives process restarts).
@@ -106,7 +142,7 @@ def list_sources(limit: int = 50):
         }
 
 
-@router.get("/metrics", response_class=PlainTextResponse)
+@router.get("/metrics", response_class=PlainTextResponse, dependencies=_auth_deps)
 def prometheus_metrics():
     """Prometheus-compatible runtime metrics for /ask traffic, tokens, cost, and guardrails."""
     return PlainTextResponse(
@@ -115,7 +151,7 @@ def prometheus_metrics():
     )
 
 
-@router.get("/observability/summary")
+@router.get("/observability/summary", dependencies=_auth_deps)
 def observability_summary():
     """Aggregated telemetry from QueryLog plus external tracing configuration."""
     return {
@@ -124,13 +160,12 @@ def observability_summary():
     }
 
 
-@router.get("/queries/recent")
+@router.get("/queries/recent", dependencies=_auth_deps)
 def recent_queries(limit: int = 20):
     """
     Recent /ask traffic from the persistent QueryLog table. Useful for
-    spotting low-confidence queries to add to eval/eval_labels.json, or
-    for eyeballing whether intent-adaptive retrieval is actually changing
-    behavior across different question types.
+    spotting low-confidence queries to inspect or add to the eval suite,
+    and for monitoring latency, tool calls, and token usage over time.
     """
     from app.db import get_session
     from app.db_models import QueryLog
@@ -169,7 +204,7 @@ def recent_queries(limit: int = 20):
 
 # ── Query endpoint ────────────────────────────────────────────────────────────
 
-@router.post("/ask")
+@router.post("/ask", dependencies=_auth_deps)
 def ask(req: QueryRequest):
     """
     Query the indexed knowledge base.
@@ -202,14 +237,26 @@ def ask(req: QueryRequest):
         state = run_agent(req.query.strip(), source_type=req.source_type)
         latency_ms = round((time.monotonic() - started) * 1000)
 
-        plan = state.get("plan", {})
+        plan = state.get("plan") or {}
         tool_calls = state.get("tool_calls", [])
         telemetry = trace.to_dict()
         safe_answer, api_out_secrets = redact_secrets(state["answer"])
+        raw_chunks = state.get("retrieved_chunks_text", [])
+        safe_chunks = []
+        chunk_secret_hits = []
+        for chunk in raw_chunks:
+            safe_chunk, hits = redact_secrets(chunk)
+            safe_chunks.append(safe_chunk)
+            chunk_secret_hits.extend(hits)
         guardrail_report = dict(state.get("guardrail_report") or {})
         if api_out_secrets:
             existing = list(guardrail_report.get("output_secrets_redacted") or [])
             guardrail_report["output_secrets_redacted"] = sorted(set(existing + api_out_secrets))
+        if chunk_secret_hits:
+            existing_ctx = list(guardrail_report.get("context_secrets_redacted") or [])
+            guardrail_report["context_secrets_redacted"] = sorted(
+                set(existing_ctx + chunk_secret_hits)
+            )
         if input_check.warned:
             guardrail_report["input_warnings"] = list(input_check.matched_rules)
 
@@ -221,18 +268,21 @@ def ask(req: QueryRequest):
             tool_calls_count=len(tool_calls),
         )
 
+        clean_query = state.get("query") or req.query.strip()
+        retrieved_count = len(raw_chunks)
+
         # Persist a QueryLog row — see app/services/metadata.py. This never
         # raises into the request: a logging failure must not turn a
         # successful answer into a 500.
         log_query(
             query=req.query.strip(),
-            rewritten_query=plan.get("rewritten_query"),
-            intent=plan.get("intent"),
-            sub_queries_json=json.dumps(state.get("sub_queries", [])),
+            rewritten_query=clean_query,
+            intent=plan.get("intent") or "direct",
+            sub_queries_json=json.dumps([clean_query]),
             source_type=req.source_type or "cross",
             confidence=state.get("confidence", "low"),
             iterations=state.get("iteration", 1),
-            retrieved_candidates=state.get("reranked_chunk_count", 0),
+            retrieved_candidates=retrieved_count,
             latency_ms=latency_ms,
             answer_preview=safe_answer,
             request_id=telemetry["request_id"],
@@ -246,24 +296,18 @@ def ask(req: QueryRequest):
         )
 
         return {
-            "answer":          safe_answer,
-            "confidence":      state.get("confidence", "low"),
-            "sub_queries":     state["sub_queries"],
-            "rewritten_query": plan.get("rewritten_query", req.query),
-            "hyde_passage":    plan.get("hyde_passage", ""),
-            "intent":          plan.get("intent", ""),
-            "iterations":      state.get("iteration", 1),
-            "source_type":     req.source_type or "cross",
-            "tool_calls":      tool_calls,
-            "guardrails":      guardrail_report,
-            "telemetry":       telemetry,
-            "latency_ms":      latency_ms,
-            # Raw per-chunk text behind the answer — not shown in the
-            # Streamlit UI, but consumed by eval/ragas_eval.py as
-            # the `retrieved_contexts` RAGAS needs for context_precision /
-            # context_recall (those metrics need individual chunks, not the
-            # single pre-formatted `retrieved_context` string with headers).
-            "retrieved_chunks_text": state.get("retrieved_chunks_text", []),
+            "answer":             safe_answer,
+            "confidence":         state.get("confidence", "low"),
+            "query":              clean_query,
+            "source_type":        req.source_type or "cross",
+            "tool_calls":         tool_calls,
+            "termination_reason": state.get("termination_reason", ""),
+            "iterations":         state.get("iteration", 1),
+            "guardrails":         guardrail_report,
+            "telemetry":          telemetry,
+            "latency_ms":         latency_ms,
+            # Raw per-chunk text behind the answer — consumed by eval/ragas_eval.py.
+            "retrieved_chunks_text": safe_chunks,
         }
     except HTTPException:
         raise
@@ -276,21 +320,36 @@ def ask(req: QueryRequest):
 
 # ── Indexing endpoints ────────────────────────────────────────────────────────
 
-@router.post("/index/local")
+@router.post("/index/local", dependencies=_auth_deps)
 def index_local(req: IndexLocalRequest):
     """Index a local repository directory (code)."""
     if not config.OPENAI_API_KEY:
         raise HTTPException(status_code=503, detail="OPENAI_API_KEY is not configured")
     try:
-        count, path = index_code_repository(req.repo_path, reset=True)
-        return {"indexed_chunks": count, "repo_path": path, "source_type": "code"}
+        stats = index_code_repository_with_stats(req.repo_path, reset=req.reset)
+        return {
+            "indexed_chunks": stats.total_chunks,
+            "repo_path": stats.repo_path,
+            "source_type": "code",
+            "version": stats.version,
+            "files_discovered": stats.files_discovered,
+            "files_unchanged": stats.files_unchanged,
+            "files_added": stats.files_added,
+            "files_modified": stats.files_modified,
+            "files_deleted": stats.files_deleted,
+            "files_failed": stats.files_failed,
+            "chunks_added": stats.chunks_added,
+            "stale_chunks_removed": stats.stale_chunks_removed,
+            "embeddings_generated": stats.embeddings_generated,
+            "duration_ms": stats.duration_ms,
+        }
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Indexing failed: {e}") from e
 
 
-@router.post("/index/document")
+@router.post("/index/document", dependencies=_auth_deps)
 def index_doc(req: IndexDocumentRequest):
     """Index a PDF or Markdown document."""
     if not config.OPENAI_API_KEY:
@@ -303,12 +362,12 @@ def index_doc(req: IndexDocumentRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Document indexing failed: {e}") from e
 
-@router.post("/index/upload")
+@router.post("/index/upload", dependencies=_auth_deps)
 async def index_upload(file: UploadFile = File(...)):
     """
     Upload a document file and index it directly.
 
-    Accepted formats: .pdf, .md, .txt, .docx, .xlsx, .xls
+    Accepted formats: .pdf, .md, .txt, .docx
     Size limit     : MAX_UPLOAD_BYTES (default 50 MB)
 
     Returns: {indexed_chunks, doc_id, filename, source_type}

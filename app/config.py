@@ -25,6 +25,8 @@ class Config:
         if _raw_embed_model
         else ("openai/text-embedding-3-small" if _is_openrouter else "text-embedding-3-small")
     )
+    EMBEDDING_PROVIDER: str = os.getenv("EMBEDDING_PROVIDER", "openai").strip().lower()
+    HF_TOKEN: str = os.getenv("HF_TOKEN", "").strip()
     CHROMA_PERSIST_DIR: str = os.getenv(
         "CHROMA_PERSIST_DIR",
         os.getenv("CHROMA_PERSIST_DIRECTORY", "./data/chroma"),
@@ -33,16 +35,17 @@ class Config:
     RETRIEVER_TOP_K: int = int(
         os.getenv("RETRIEVER_TOP_K", os.getenv("RETRIEVE_TOP_K", "5"))
     )
-    PLANNER_MAX_TOKENS: int = int(os.getenv("PLANNER_MAX_TOKENS", "2048"))
-    REVIEWER_MAX_TOKENS: int = int(os.getenv("REVIEWER_MAX_TOKENS", "4096"))
+    ANSWER_MAX_TOKENS: int = int(
+        os.getenv("ANSWER_MAX_TOKENS", os.getenv("REVIEWER_MAX_TOKENS", "4096"))
+    )
 
     # Document chunking
     DOC_CHUNK_SIZE: int = int(os.getenv("DOC_CHUNK_SIZE", "1000"))
     DOC_CHUNK_OVERLAP: int = int(os.getenv("DOC_CHUNK_OVERLAP", "100"))
 
-    # Hybrid search weights
-    VECTOR_WEIGHT: float = float(os.getenv("VECTOR_WEIGHT", "0.6"))
-    BM25_WEIGHT: float = float(os.getenv("BM25_WEIGHT", "0.4"))
+    # Global hybrid search weights (BM25 + dense vector via RRF)
+    VECTOR_WEIGHT: float = float(os.getenv("VECTOR_WEIGHT", "0.75"))
+    BM25_WEIGHT: float = float(os.getenv("BM25_WEIGHT", "0.25"))
 
     # File Upload
     UPLOAD_DIR: str = os.getenv("UPLOAD_DIR", "./data/uploads")
@@ -52,20 +55,21 @@ class Config:
     )
 
     # Retrieval: fetch a larger pool for the reranker to re-order
-    RETRIEVER_FETCH_K: int=int(os.getenv("RETRIEVER_FETCH_K", "20"))
-    # Reranker: how many chunks survive after reranking
-    RERANKER_TOP_K: int=int(os.getenv("RERANKER_TOP_K", "5"))
+    RETRIEVER_FETCH_K: int = int(os.getenv("RETRIEVER_FETCH_K", "20"))
+    # Reranker: toggle, model name, candidate cap, and how many chunks survive
+    RERANKER_ENABLED: bool = os.getenv("RERANKER_ENABLED", "true").lower() == "true"
+    RERANKER_MODEL: str = os.getenv(
+        "RERANKER_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2"
+    ).strip()
+    RERANKER_TOP_K: int = int(os.getenv("RERANKER_TOP_K", "5"))
+    MAX_RERANK_CANDIDATES: int = int(os.getenv("MAX_RERANK_CANDIDATES", "15"))
 
-    # Context fusion: max characters per chunk in the review prompt
-    MAX_CHARS_PER_CHUNK: int=int(os.getenv("MAX_CHARS_PER_CHUNK", "1200"))
-    # Feedback loop: max retrieval iterations before forcing END
-    MAX_RAG_ITERATIONS: int=int(os.getenv("MAX_RAG_ITERATIONS", "2"))
+    # Context fusion: max characters per chunk in the prompt
+    MAX_CHARS_PER_CHUNK: int = int(os.getenv("MAX_CHARS_PER_CHUNK", "1200"))
 
     DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///./data/codesentinel.db")
-    # Intent-adaptive retrieval: when False, every query uses the global
-    INTENT_ROUTING_ENABLED: bool = os.getenv("INTENT_ROUTING_ENABLED", "true").lower() == "true"
 
-    # Layer 4 — Read-only agent tools (Phase 1 & 2)
+    # Layer 4 — Read-only agent tools (single bounded tool-using agent)
     TOOLS_ENABLED: bool = os.getenv("TOOLS_ENABLED", "true").lower() == "true"
     MAX_TOOL_CALLS: int = int(os.getenv("MAX_TOOL_CALLS", "4"))
     TOOL_MAX_READ_LINES: int = int(os.getenv("TOOL_MAX_READ_LINES", "200"))
@@ -83,5 +87,17 @@ class Config:
     # Layer 8 — Observability (structured logging, tracing status, metrics)
     LOG_FORMAT: str = os.getenv("LOG_FORMAT", "text").strip().lower()
     LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO").strip().upper()
+
+    # Basic API security (optional API key + allowed indexing roots)
+    CODESENTINEL_API_KEY: str = os.getenv("CODESENTINEL_API_KEY", "").strip()
+    _raw_allowed_roots: str = os.getenv("ALLOWED_INDEX_ROOTS", "").strip()
+    ALLOWED_INDEX_ROOTS: tuple[str, ...] = tuple(
+        os.path.realpath(os.path.expanduser(p.strip()))
+        for p in _raw_allowed_roots.split(",")
+        if p.strip()
+    ) or (
+        os.path.realpath(os.getcwd()),
+        os.path.realpath(os.getenv("UPLOAD_DIR", "./data/uploads")),
+    )
 
 config = Config()

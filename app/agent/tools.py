@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import fnmatch
 import os
-import re
 from typing import List, Optional
 
+import regex
 from langchain_core.tools import BaseTool, tool
 from pydantic import BaseModel, Field
 
@@ -23,9 +23,13 @@ from app.agent.reranker import rerank
 from app.agent.retriever import RetrieverAgent
 from app.config import config
 from app.rag.vectordb import get_vector_store
+from app.services.fs_safety import resolve_safe_path, safe_walk_files
 from app.services.metadata import get_latest_code_repo_root
 from app.services.metadata import list_indexed_sources as _list_sources
 from app.services.repo_loader import MAX_FILE_BYTES, SKIP_DIR_NAMES
+
+MAX_REGEX_PATTERN_LENGTH = 200
+REGEX_TIMEOUT_SECONDS = 0.25
 
 # ── Safety helpers ───────────────────────────────────────────────────────────
 
@@ -38,28 +42,8 @@ def _truncate(text: str, max_chars: Optional[int] = None) -> str:
 
 
 def _resolve_safe_path(repo_root: str, file_path: str) -> tuple[Optional[str], Optional[str]]:
-    """
-    Resolve ``file_path`` inside ``repo_root`` and reject path traversal or
-    symlinks escaping the repository root. Returns (abs_path, error_message).
-    """
-    if not file_path or not file_path.strip():
-        return None, "Error: file path must not be empty."
-    if "\x00" in file_path:
-        return None, "Error: invalid file path."
-
-    real_root = os.path.realpath(repo_root)
-    raw = file_path.strip()
-    candidate = raw if os.path.isabs(raw) else os.path.join(real_root, raw)
-    real_target = os.path.realpath(candidate)
-
-    try:
-        inside = os.path.commonpath([real_root, real_target]) == real_root
-    except ValueError:
-        inside = False
-
-    if not inside:
-        return None, f"Error: access denied — '{file_path}' is outside the indexed repository."
-    return real_target, None
+    """Delegate to centralized cross-platform containment helper."""
+    return resolve_safe_path(repo_root, file_path, label="indexed repository")
 
 
 # ── Pydantic argument schemas ────────────────────────────────────────────────
@@ -71,21 +55,13 @@ class SearchCodebaseArgs(BaseModel):
         default=None,
         description="Optional filter: 'code', 'doc', or omit to search both.",
     )
-    intent: Optional[str] = Field(
-        default=None,
-        description=(
-            "Optional retrieval intent hint (find_definition, find_config, "
-            "explain_usage, identify_bug, trace_logic, compare_implementations, "
-            "summarize_module)."
-        ),
-    )
 
 
 class FindSymbolArgs(BaseModel):
-    name: str = Field(..., min_length=1, description="Exact or partial function/class name.")
+    name: str = Field(..., min_length=1, description="Exact or partial function, method, or class name.")
     kind: Optional[str] = Field(
         default=None,
-        description="Optional symbol kind filter: 'function' or 'class'.",
+        description="Optional symbol kind filter: 'function', 'method', or 'class'.",
     )
 
 
@@ -133,7 +109,6 @@ class ListIndexedSourcesArgs(BaseModel):
 def search_codebase(
     query: str,
     source_type: Optional[str] = None,
-    intent: Optional[str] = None,
 ) -> str:
     """Hybrid BM25 + vector search with reranking over indexed code and documents."""
     if source_type is not None and source_type not in ("code", "doc"):
@@ -147,7 +122,6 @@ def search_codebase(
         docs = RetrieverAgent().retrieve(
             query.strip(),
             source_type=source_type,
-            intent=intent,
         )
         ranked = rerank(query.strip(), docs, top_k=config.RERANKER_TOP_K)
         return _truncate(build_context(ranked))
@@ -157,10 +131,10 @@ def search_codebase(
 
 @tool(args_schema=FindSymbolArgs)
 def find_symbol(name: str, kind: Optional[str] = None) -> str:
-    """Look up a Python function or class definition by name from indexed code metadata."""
+    """Look up a Python function, method, or class definition by name from indexed code metadata."""
     symbol = name.strip()
-    if kind is not None and kind not in ("function", "class"):
-        return "Error: kind must be 'function', 'class', or omitted."
+    if kind is not None and kind not in ("function", "class", "method"):
+        return "Error: kind must be 'function', 'method', 'class', or omitted."
 
     try:
         store = get_vector_store()
@@ -181,27 +155,33 @@ def find_symbol(name: str, kind: Optional[str] = None) -> str:
         docs = data.get("documents") or []
         metas = data.get("metadatas") or []
 
-        # Case-insensitive substring fallback when exact name misses
+        # Case-insensitive substring fallback: scan metadatas ONLY, then fetch matched IDs.
         if not ids:
             fallback_where: dict = (
                 {"$and": [{"source_type": "code"}, {"kind": kind}]}
                 if kind
                 else {"source_type": "code"}
             )
-            all_code = collection.get(
+            meta_only = collection.get(
                 where=fallback_where,
-                include=["documents", "metadatas"],
+                include=["metadatas"],
             )
             needle = symbol.lower()
-            matched_docs, matched_metas = [], []
-            for doc_text, meta in zip(
-                all_code.get("documents") or [],
-                all_code.get("metadatas") or [],
+            matched_ids: list[str] = []
+            for cid, meta in zip(
+                meta_only.get("ids") or [],
+                meta_only.get("metadatas") or [],
             ):
                 if needle in str((meta or {}).get("name", "")).lower():
-                    matched_docs.append(doc_text)
-                    matched_metas.append(meta)
-            docs, metas = matched_docs[:10], matched_metas[:10]
+                    matched_ids.append(cid)
+                    if len(matched_ids) >= 10:
+                        break
+            if matched_ids:
+                fetched = collection.get(ids=matched_ids, include=["documents", "metadatas"])
+                docs = fetched.get("documents") or []
+                metas = fetched.get("metadatas") or []
+            else:
+                docs, metas = [], []
         else:
             docs, metas = docs[:10], metas[:10]
 
@@ -212,8 +192,9 @@ def find_symbol(name: str, kind: Optional[str] = None) -> str:
         parts = []
         for doc_text, meta in zip(docs, metas):
             m = meta or {}
+            parent = f" (in {m['parent']})" if m.get("parent") else ""
             header = (
-                f"{m.get('file', 'unknown')} | {m.get('kind', 'symbol')}: {m.get('name', '?')} "
+                f"{m.get('file', 'unknown')} | {m.get('kind', 'symbol')}: {m.get('name', '?')}{parent} "
                 f"| lines {m.get('start_line', '?')}–{m.get('end_line', '?')}"
             )
             snippet = (doc_text or "")[:1200]
@@ -289,9 +270,11 @@ def grep_codebase(
         return "Error: no indexed code repository is available on disk."
 
     if is_regex:
+        if len(pattern) > MAX_REGEX_PATTERN_LENGTH:
+            return f"Error: regex pattern exceeds max length ({MAX_REGEX_PATTERN_LENGTH} chars)."
         try:
-            compiled = re.compile(pattern)
-        except re.error as exc:
+            compiled = regex.compile(pattern)
+        except regex.error as exc:
             return f"Error: invalid regex pattern: {exc}"
     else:
         needle = pattern.lower()
@@ -299,31 +282,33 @@ def grep_codebase(
     cap = min(max_matches, config.TOOL_MAX_GREP_MATCHES)
     matches: List[str] = []
 
-    for root, dirs, files in os.walk(repo_root):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIR_NAMES)
-        for fname in sorted(files):
-            if not fnmatch.fnmatch(fname, file_glob):
+    for rel_path, full_path in safe_walk_files(repo_root, SKIP_DIR_NAMES):
+        fname = os.path.basename(full_path)
+        if not fnmatch.fnmatch(fname, file_glob):
+            continue
+        try:
+            if os.path.getsize(full_path) > MAX_FILE_BYTES:
                 continue
-            full_path = os.path.join(root, fname)
-            try:
-                if os.path.getsize(full_path) > MAX_FILE_BYTES:
-                    continue
-                with open(full_path, "r", encoding="utf-8") as fh:
-                    for line_no, line in enumerate(fh, start=1):
-                        hit = (
-                            bool(compiled.search(line))
-                            if is_regex
-                            else needle in line.lower()
-                        )
-                        if hit:
-                            rel_path = os.path.relpath(full_path, repo_root).replace("\\", "/")
-                            snippet = line.strip()[:200]
-                            matches.append(f"{rel_path}:{line_no}: {snippet}")
-                            if len(matches) >= cap:
-                                header = f"Showing first {cap} matches for {pattern!r}:"
-                                return _truncate(header + "\n" + "\n".join(matches))
-            except (UnicodeDecodeError, OSError):
-                continue
+            with open(full_path, "r", encoding="utf-8") as fh:
+                for line_no, line in enumerate(fh, start=1):
+                    if is_regex:
+                        try:
+                            hit = bool(compiled.search(line, timeout=REGEX_TIMEOUT_SECONDS))
+                        except TimeoutError:
+                            return (
+                                "Error: regex search timed out — simplify the pattern "
+                                "or use literal search (is_regex=False)."
+                            )
+                    else:
+                        hit = needle in line.lower()
+                    if hit:
+                        snippet = line.strip()[:200]
+                        matches.append(f"{rel_path}:{line_no}: {snippet}")
+                        if len(matches) >= cap:
+                            header = f"Showing first {cap} matches for {pattern!r}:"
+                            return _truncate(header + "\n" + "\n".join(matches))
+        except (UnicodeDecodeError, OSError):
+            continue
 
     if not matches:
         return f"No matches found for {pattern!r} in '{file_glob}'."

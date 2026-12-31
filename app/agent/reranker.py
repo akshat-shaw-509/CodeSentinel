@@ -1,39 +1,23 @@
 """
 Reranker — Post-Retrieval Scoring (Advanced RAG Stage 3)
 =========================================================
-Problem:
-    Initial retrieval (BM25 + vector hybrid) optimises for recall — it casts
-    a wide net and returns the Top-N most *likely* relevant chunks.  But recall
-    and precision are different objectives.  A chunk that is statistically close
-    in the embedding space is not always the most useful answer to the specific
-    question.
-
-Solution — Cross-Attention Re-ranking:
-    Pass each (query, chunk) pair through a second model that attends to BOTH
-    at once (cross-encoder architecture) and outputs a relevance score.
-    This is far more accurate than embedding cosine similarity but too expensive
-    to run over the entire corpus — which is why it runs only on the Top-N
-    already returned by the fast retriever.
-
-Implementation:
-    sentence-transformers CrossEncoder is the standard open-source choice
-    (ms-marco-MiniLM-L-6-v2).  However, because installing it requires ~500 MB
-    and may not be available in all environments, this module provides TWO paths:
-
-    Path A — CrossEncoder (preferred when sentence-transformers is installed):
-        model.predict([(query, chunk_text), ...]) → float[]
-        Latency: ~20–50 ms for 20 chunks on CPU.
-
-    Path B — LLM Reranker (fallback, no extra deps):
-        Ask GPT-4o-mini to score each chunk 0–10 in a single batched prompt.
-        Latency: ~1–3 s but requires only the OpenAI key already in use.
-        Accuracy: slightly lower than a dedicated cross-encoder but far better
-        than cosine similarity alone.
-
-    The module auto-detects which path is available and logs the choice.
+Phase 4 improvements:
+- Thread-safe lazy singleton loading (``_ce_lock``).
+- Token-aware input length (passes full chunk text up to MAX_CHARS_PER_CHUNK
+  so the CrossEncoder's tokenizer uses its real 512-token window instead of
+  cutting at 512 characters).
+- Configurable candidate pool cap (``MAX_RERANK_CANDIDATES``).
+- Strict score validation: rejects booleans, NaN, and Infinity.
+- Safe fallback preserving original retrieval ranking on CrossEncoder error
+  when LLM reranking is undesirable or fails.
+- Proper ``top_k is None`` handling and short-circuit when ``len(docs) <= 1``.
 """
+import json
 import logging
-from typing import List, Tuple
+import math
+import re
+import threading
+from typing import Any, List, Tuple
 
 from langchain_core.documents import Document
 from langchain_openai import ChatOpenAI
@@ -44,28 +28,47 @@ from app.prompts.registry import build_messages, wrap_untrusted
 
 logger = logging.getLogger(__name__)
 
-# Try to import sentence-transformers
 try:
     from sentence_transformers import CrossEncoder as _CrossEncoder  # type: ignore
     _CROSS_ENCODER_AVAILABLE = True
 except ImportError:
+    _CrossEncoder = None  # type: ignore
     _CROSS_ENCODER_AVAILABLE = False
 
 CROSS_ENCODER_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
-_cross_encoder_instance = None  # lazy singleton
+_CROSS_ENCODER_MAX_TOKENS = 512
+_cross_encoder_instance = None
+_cross_encoder_model_name = ""
+_ce_lock = threading.Lock()
 
 
 def _get_cross_encoder():
-    global _cross_encoder_instance
-    if _cross_encoder_instance is None:
-        logger.info("Loading CrossEncoder model: %s", CROSS_ENCODER_MODEL)
-        _cross_encoder_instance = _CrossEncoder(CROSS_ENCODER_MODEL, max_length=512)
-    return _cross_encoder_instance
+    global _cross_encoder_instance, _cross_encoder_model_name
+    model_name = config.RERANKER_MODEL or CROSS_ENCODER_MODEL
+    with _ce_lock:
+        if _cross_encoder_instance is None or _cross_encoder_model_name != model_name:
+            logger.info("Loading CrossEncoder model: %s", model_name)
+            _cross_encoder_instance = _CrossEncoder(
+                model_name, max_length=_CROSS_ENCODER_MAX_TOKENS
+            )
+            _cross_encoder_model_name = model_name
+        return _cross_encoder_instance
+
+
+def _safe_finite_score(value: Any, fallback: float) -> float:
+    """Accept finite numeric scores only (reject bool, NaN, Infinity, non-numeric)."""
+    if isinstance(value, bool):
+        return fallback
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return fallback
+    return num if math.isfinite(num) else fallback
 
 
 def _build_rerank_messages(query: str, docs: List[Document]):
     passages = "\n\n".join(
-        f"[{i + 1}] {doc.page_content[:600]}" for i, doc in enumerate(docs)
+        f"[{i + 1}] {doc.page_content[:800]}" for i, doc in enumerate(docs)
     )
     user_content = "\n\n".join(
         [
@@ -76,46 +79,64 @@ def _build_rerank_messages(query: str, docs: List[Document]):
     return build_messages("reranker", user_content)
 
 
+def _parse_scores_json(text: str) -> list:
+    cleaned = (text or "").strip()
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        pass
+    outer = re.match(r"^```(?:json)?\s*([\s\S]*?)\s*```$", cleaned, re.IGNORECASE)
+    if outer:
+        return json.loads(outer.group(1).strip())
+    arr_idx = cleaned.find("[")
+    if arr_idx != -1:
+        obj, _ = json.JSONDecoder().raw_decode(cleaned[arr_idx:])
+        return obj
+    raise json.JSONDecodeError("no JSON array found", cleaned, 0)
+
+
 def _llm_rerank(query: str, docs: List[Document]) -> List[Tuple[Document, float]]:
-    """Rerank using GPT-4o-mini as a relevance scorer (no extra dependencies)."""
+    """Rerank using configured OpenAI-compatible LLM as a relevance scorer."""
     if not docs:
         return []
 
     messages = _build_rerank_messages(query, docs)
-
+    max_tokens = max(200, len(docs) * 8 + 32)
     llm = ChatOpenAI(
         model=config.OPENAI_MODEL,
         temperature=0,
         openai_api_key=config.OPENAI_API_KEY,
         base_url=config.OPENAI_BASE_URL or None,
-        max_tokens=200,
+        max_tokens=max_tokens,
         timeout=30,
     )
     try:
-        import json
-        import re
         response = llm.invoke(messages)
         record_llm_usage(config.OPENAI_MODEL, response)
         text = response.content if hasattr(response, "content") else str(response)
-
-        # Strip markdown fences if present
-        fence = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text, re.IGNORECASE)
-        scores_raw = fence.group(1) if fence else text.strip()
-        scores = json.loads(scores_raw)
+        scores = _parse_scores_json(text)
 
         if not isinstance(scores, list) or len(scores) != len(docs):
             logger.warning(
-                "Reranker score count mismatch (%s for %d docs) — using order",
+                "Reranker score count mismatch (%s for %d docs) — preserving order",
                 len(scores) if isinstance(scores, list) else type(scores).__name__,
                 len(docs),
             )
             return [(doc, float(len(docs) - i)) for i, doc in enumerate(docs)]
 
-        return list(zip(docs, [float(s) for s in scores]))
-
+        return [
+            (doc, _safe_finite_score(raw_s, fallback=0.0))
+            for doc, raw_s in zip(docs, scores)
+        ]
     except Exception as exc:
         logger.warning("LLM reranking failed (%s) — preserving retrieval order", exc)
         return [(doc, float(len(docs) - i)) for i, doc in enumerate(docs)]
+
+
+def _prepare_ce_text(doc: Document) -> str:
+    """Preserve header + signature + body up to generous char limit for tokenizer."""
+    char_cap = max(1200, config.MAX_CHARS_PER_CHUNK * 2)
+    return (doc.page_content or "")[:char_cap]
 
 
 def rerank(
@@ -124,47 +145,50 @@ def rerank(
     top_k: int = None,
 ) -> List[Document]:
     """
-    Rerank `docs` by relevance to `query` and return the top_k most relevant.
-
-    Automatically selects Path A (CrossEncoder) or Path B (LLM) based on
-    what's installed.
-
-    Args:
-        query   : the user's (rewritten) query
-        docs    : candidate documents from the retriever (Top-N)
-        top_k   : how many to keep after reranking (default: RERANKER_TOP_K from config)
-
-    Returns:
-        Reranked list of Documents, most relevant first, length <= top_k.
+    Rerank ``docs`` by relevance to ``query`` and return the top_k most relevant.
+    Uses Path A (local CrossEncoder) when installed, else Path B (LLM reranker).
     """
     if not docs:
         return []
 
-    top_k = top_k or config.RERANKER_TOP_K
+    k = config.RERANKER_TOP_K if top_k is None else top_k
+    if k <= 0:
+        return []
+
+    if not config.RERANKER_ENABLED or len(docs) <= 1:
+        return docs[:k]
+
+    pool_cap = max(k, config.MAX_RERANK_CANDIDATES)
+    candidates = list(docs[:pool_cap])
 
     if _CROSS_ENCODER_AVAILABLE:
-        # Path A: CrossEncoder
-        logger.debug("Reranking %d docs with CrossEncoder (Path A)", len(docs))
         try:
             ce = _get_cross_encoder()
-            pairs = [(query, doc.page_content[:512]) for doc in docs]
-            scores = ce.predict(pairs).tolist()
-            scored = list(zip(docs, scores))
+            pairs = [(query, _prepare_ce_text(doc)) for doc in candidates]
+            raw_scores = list(ce.predict(pairs))
+            if len(raw_scores) != len(candidates):
+                raise ValueError(
+                    f"CrossEncoder score count mismatch: {len(raw_scores)} vs {len(candidates)}"
+                )
+            scored = [
+                (doc, _safe_finite_score(s, fallback=float("-inf")))
+                for doc, s in zip(candidates, raw_scores)
+            ]
+            # If every score was invalid (-inf), preserve original retrieval order.
+            if all(not math.isfinite(s) for _, s in scored):
+                logger.warning("CrossEncoder returned all non-finite scores — preserving order")
+                return candidates[:k]
         except Exception as exc:
-            logger.warning("CrossEncoder failed (%s) — falling back to LLM reranker", exc)
-            scored = _llm_rerank(query, docs)
+            logger.warning("CrossEncoder failed (%s) — preserving retrieval order", exc)
+            return candidates[:k]
     else:
-        # Path B: LLM reranker
-        logger.debug("Reranking %d docs with LLM reranker (Path B)", len(docs))
-        scored = _llm_rerank(query, docs)
+        scored = _llm_rerank(query, candidates)
 
-    # Sort descending by score, keep top_k
     scored.sort(key=lambda x: x[1], reverse=True)
-    result = [doc for doc, _ in scored[:top_k]]
-
+    result = [doc for doc, _ in scored[:k]]
     logger.debug(
-        "Reranker: %d → %d docs  |  top score=%.2f",
-        len(docs), len(result),
-        scored[0][1] if scored else 0,
+        "Reranker: %d → %d docs | top score=%.3f",
+        len(candidates), len(result),
+        scored[0][1] if scored else 0.0,
     )
     return result
