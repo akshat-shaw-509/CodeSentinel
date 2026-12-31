@@ -28,7 +28,7 @@ jobs:
           pip install -e ".[dev]"
 
       - name: Run Ruff lint
-        run: ruff check app eval tests
+        run: ruff check app eval tests frontend
 
       - name: Run unit tests (no live LLM calls)
         run: pytest -m "not integration"

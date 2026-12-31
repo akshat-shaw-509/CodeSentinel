@@ -23,7 +23,6 @@ def test_get_tools_returns_all_phase1_and_phase2_tools():
         "find_imports",
         "list_doc_sections",
         "read_doc_section",
-        "query_excel_sheet",
     }
 
 
@@ -92,7 +91,21 @@ def test_grep_codebase_literal_regex_skip_dirs_and_cap(tmp_path, monkeypatch):
 
 def test_find_symbol_exact_and_substring_fallback(monkeypatch):
     class _FakeCollection:
-        def get(self, where, include):
+        def get(self, where=None, ids=None, include=None):
+            if ids is not None:
+                return {
+                    "ids": ["2"],
+                    "documents": ["class AuthService: pass"],
+                    "metadatas": [
+                        {
+                            "file": "app/auth.py",
+                            "kind": "class",
+                            "name": "AuthService",
+                            "start_line": 20,
+                            "end_line": 40,
+                        }
+                    ],
+                }
             where_str = str(where)
             if "'name': 'exact_fn'" in where_str:
                 return {
@@ -269,4 +282,6 @@ def test_research_agent_wraps_tool_message_and_fails_soft(monkeypatch):
     )
     ctx2, trace2 = ResearchAgent(tools=[echo_tool]).research("q", "ctx", [], max_tool_calls=2)
     assert ctx2 == ""
-    assert trace2 == []
+    assert len(trace2) == 1
+    assert trace2[0]["name"] == "_agent_llm"
+    assert trace2[0]["status"] == "error"

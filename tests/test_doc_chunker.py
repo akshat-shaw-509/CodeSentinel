@@ -1,11 +1,9 @@
 """Unit tests for structure-aware DocChunker."""
-import openpyxl
-
 from app.rag.doc_chunker import SUPPORTED_EXTENSIONS, DocChunker, _is_boilerplate
 
 
 def test_supported_extensions_contains_expected_formats():
-    assert {".pdf", ".md", ".txt", ".docx", ".xlsx", ".xls"} == SUPPORTED_EXTENSIONS
+    assert {".pdf", ".md", ".txt", ".docx"} == SUPPORTED_EXTENSIONS
 
 
 def test_chunk_markdown_preserves_header_breadcrumbs(tmp_path):
@@ -33,31 +31,17 @@ def test_chunk_txt_splits_content(tmp_path):
     assert len(docs) >= 2
     assert all(d.metadata["source_type"] == "doc" for d in docs)
     assert all(d.metadata["page"] == 0 for d in docs)
-
-
-def test_chunk_xlsx_skips_empty_sheets_and_labels_tsv(tmp_path):
-    xlsx_file = tmp_path / "report.xlsx"
-    wb = openpyxl.Workbook()
-    ws1 = wb.active
-    ws1.title = "Summary"
-    ws1.append(["Metric", "Value"])
-    ws1.append(["Recall@5", 0.85])
-    wb.create_sheet("Empty")
-    wb.save(xlsx_file)
-
-    docs = DocChunker().chunk(str(xlsx_file), doc_id="xlsx-1")
-
-    assert len(docs) == 1
-    assert docs[0].metadata["section"] == "Summary"
-    assert docs[0].metadata["page"] == 0
-    assert "[Sheet: Summary]" in docs[0].page_content
-    assert "Metric\tValue" in docs[0].page_content
+    assert [d.metadata["chunk_index"] for d in docs] == list(range(len(docs)))
 
 
 def test_is_boilerplate_filters_noise_lines():
-    assert _is_boilerplate("42") is True
+    assert _is_boilerplate("42", page_num=42) is True
+    assert _is_boilerplate("8000", page_num=1) is False
+    assert _is_boilerplate("404", page_num=2) is False
     assert _is_boilerplate("Page 3") is True
-    assert _is_boilerplate("https://example.com") is True
-    assert _is_boilerplate("Copyright 2026 Acme") is True
+    assert _is_boilerplate("Page 3 of 10") is True
+    assert _is_boilerplate("https://example.com") is False
+    assert _is_boilerplate("Copyright 2026 Acme") is False
+    assert _is_boilerplate("CONFIDENTIAL HEADER", repeated_lines={"CONFIDENTIAL HEADER"}) is True
     assert _is_boilerplate("") is False
     assert _is_boilerplate("def authenticate_user(token):") is False

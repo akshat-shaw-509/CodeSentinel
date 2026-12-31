@@ -99,7 +99,7 @@ def test_verify_citations_checks_files_and_line_ranges(monkeypatch):
     assert "ghost.py" in report["unverified"]
 
 
-def test_review_node_redacts_context_and_downgrades_unverified_citation(monkeypatch):
+def test_agent_and_validate_nodes_redact_context_and_downgrade_unverified_citation(monkeypatch):
     monkeypatch.setattr(config, "GUARDRAILS_ENABLED", True)
     monkeypatch.setattr(config, "REDACT_SECRETS_ENABLED", True)
     monkeypatch.setattr(config, "VERIFY_CITATIONS_ENABLED", True)
@@ -108,14 +108,14 @@ def test_review_node_redacts_context_and_downgrades_unverified_citation(monkeypa
     seen_ctx = []
     secret = "sk-proj-" + "z" * 30
 
-    class _FakeReviewer:
-        def review(self, context, query):
-            seen_ctx.append(context)
-            return "See `missing.py` lines 1-5.", "high", []
+    class _FakeAgent:
+        def answer(self, query, retrieved_context):
+            seen_ctx.append(retrieved_context)
+            return "See `missing.py` lines 1-5.", "", [], "direct_answer"
 
-    monkeypatch.setattr(graph, "ReviewAgent", _FakeReviewer)
+    monkeypatch.setattr(graph, "ResearchAgent", _FakeAgent)
 
-    out = graph.review_node(
+    out_agent = graph.agent_node(
         {
             "query": "where is it?",
             "retrieved_context": f"token={secret} " + "x" * 200,
@@ -124,12 +124,13 @@ def test_review_node_redacts_context_and_downgrades_unverified_citation(monkeypa
             "iteration": 0,
         }
     )
+    out = graph.validate_node(out_agent)
     assert secret not in seen_ctx[0]
     assert "[REDACTED:openai_key]" in seen_ctx[0]
     assert out["guardrail_report"]["context_truncated"] is True
     assert "openai_key" in out["guardrail_report"]["context_secrets_redacted"]
     assert out["guardrail_report"]["citations"]["has_unverified"] is True
-    assert out["confidence"] == "medium"
+    assert out["confidence"] == "low"
 
 
 def test_ask_endpoint_blocks_injection_and_redacts_output(monkeypatch):

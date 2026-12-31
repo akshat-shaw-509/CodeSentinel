@@ -113,33 +113,3 @@ def test_list_and_read_doc_sections(monkeypatch):
     by_page = p2.read_doc_section.invoke({"doc_id": "d1", "page": 1})
     assert "Deployment steps" in by_page
     assert "Intro text" not in by_page
-
-
-def test_query_excel_sheet_slices_header_and_rows(monkeypatch):
-    docs = [
-        "[Sheet: Sales]\nMonth\tRevenue\nJan\t100\nFeb\t200\nMar\t300\nApr\t400",
-        "[Sheet: Costs]\nItem\tAmount\nHosting\t50",
-    ]
-    metas = [
-        {"source_type": "doc", "doc_id": "x1", "filename": "q1.xlsx", "page": 0, "section": "Sales"},
-        {"source_type": "doc", "doc_id": "x1", "filename": "q1.xlsx", "page": 1, "section": "Costs"},
-    ]
-    monkeypatch.setattr(p2, "get_vector_store", lambda: _make_fake_store(docs, metas))
-
-    out = p2.query_excel_sheet.invoke(
-        {"doc_id": "x1", "sheet_name": "sales", "row_start": 2, "row_end": 3}
-    )
-    assert "Sheet: Sales (rows 2–3 of 4)" in out
-    assert "Header: Month\tRevenue" in out
-    assert "2: Feb\t200" in out
-    assert "3: Mar\t300" in out
-    assert "Jan" not in out
-    assert "Apr" not in out
-
-    missing = p2.query_excel_sheet.invoke({"doc_id": "x1", "sheet_name": "HR"})
-    assert "No sheet matching 'HR'" in missing
-
-    bad_range = p2.query_excel_sheet.invoke(
-        {"doc_id": "x1", "sheet_name": "Sales", "row_start": 5, "row_end": 2}
-    )
-    assert "row_end" in bad_range

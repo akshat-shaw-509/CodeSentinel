@@ -65,14 +65,11 @@ def test_ask_success_returns_expected_contract(monkeypatch):
         lambda q, source_type=None: {
             "answer": "Mocked answer",
             "confidence": "high",
-            "sub_queries": [q],
-            "plan": {
-                "rewritten_query": q,
-                "hyde_passage": "mock hyde",
-                "intent": "find_definition",
-            },
+            "query": q,
             "iteration": 1,
-            "reranked_chunk_count": 3,
+            "termination_reason": "direct_answer",
+            "tool_calls": [],
+            "guardrail_report": {},
             "retrieved_chunks_text": ["chunk 1", "chunk 2"],
         },
     )
@@ -83,7 +80,7 @@ def test_ask_success_returns_expected_contract(monkeypatch):
     data = resp.json()
     assert data["answer"] == "Mocked answer"
     assert data["confidence"] == "high"
-    assert data["intent"] == "find_definition"
+    assert data["termination_reason"] == "direct_answer"
     assert data["source_type"] == "code"
     assert len(data["retrieved_chunks_text"]) == 2
 

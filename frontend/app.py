@@ -1,15 +1,23 @@
 """
-CodeSentinel — Streamlit Frontend  v0.3.0
+CodeSentinel — Streamlit Frontend  v1.0.0
 Supports:
   - Index a local repo path
-  - Upload & index documents  (PDF / MD / TXT / DOCX / XLSX)
+  - Upload & index documents  (PDF / MD / TXT / DOCX)
   - Ask questions about the indexed knowledge base
 """
+import html
 import os
+
 import requests
 import streamlit as st
 
-API_BASE = os.getenv("API_BASE", "http://localhost:8000/api/v1")
+API_BASE = os.getenv("API_BASE", "http://localhost:8000/api/v1").rstrip("/")
+CODESENTINEL_API_KEY = os.getenv("CODESENTINEL_API_KEY", "").strip()
+
+
+def _api_headers() -> dict:
+    """Attach API-key auth header from environment (never rendered in UI)."""
+    return {"X-API-Key": CODESENTINEL_API_KEY} if CODESENTINEL_API_KEY else {}
 
 # ── Page config & custom CSS ──────────────────────────────────────────────────
 st.set_page_config(
@@ -232,17 +240,17 @@ hr { border-color: #21262d !important; }
 @st.cache_data(ttl=5)
 def fetch_stats():
     try:
-        return requests.get(f"{API_BASE}/stats", timeout=5).json()
-    except requests.RequestException:
+        return requests.get(f"{API_BASE}/stats", headers=_api_headers(), timeout=5).json()
+    except (requests.RequestException, ValueError):
         return None
 
 # ── Header ────────────────────────────────────────────────────────────────────
 st.markdown("""
 <div class="cs-header">
   <span class="cs-logo">⬡ CodeSentinel</span>
-  <span class="cs-version">v0.3.0</span>
+  <span class="cs-version">v1.0.0</span>
 </div>
-<div class="cs-tagline">AI-powered multi-agent code & document understanding system</div>
+<div class="cs-tagline">Grounded code &amp; document RAG assistant with verified citations</div>
 """, unsafe_allow_html=True)
 
 # ── Sidebar ───────────────────────────────────────────────────────────────────
@@ -285,6 +293,7 @@ with st.sidebar:
                     resp = requests.post(
                         f"{API_BASE}/index/local",
                         json={"repo_path": repo_input},
+                        headers=_api_headers(),
                         timeout=600,
                     )
                 if resp.ok:
@@ -302,11 +311,11 @@ with st.sidebar:
     # ── Document Upload ───────────────────────────────────────────────────────
     st.markdown('<div class="section-label">Document Upload</div>', unsafe_allow_html=True)
 
-    ACCEPTED_TYPES  = ["pdf", "md", "txt", "docx", "xlsx", "xls"]
-    ACCEPTED_LABEL  = "PDF · MD · TXT · DOCX · XLSX"
+    ACCEPTED_TYPES  = ["pdf", "md", "txt", "docx"]
+    ACCEPTED_LABEL  = "PDF · MD · TXT · DOCX"
     EXT_COLORS = {
         "pdf":  "#f85149", "md":   "#3fb950", "txt":  "#8b949e",
-        "docx": "#58a6ff", "xlsx": "#56d364", "xls":  "#56d364",
+        "docx": "#58a6ff",
     }
 
     uploaded_files = st.file_uploader(
@@ -316,17 +325,20 @@ with st.sidebar:
         label_visibility="visible",
     )
 
-    # Show badge row for queued files
+    # Show badge row for queued files (HTML-escaped to prevent XSS via filenames)
     if uploaded_files:
         badge_html = '<div class="file-badge-row">'
         for uf in uploaded_files:
-            ext = uf.name.rsplit(".", 1)[-1].lower() if "." in uf.name else "?"
-            color = EXT_COLORS.get(ext, "#8b949e")
-            size_kb = round(uf.size / 1024, 1) if uf.size else "?"
+            raw_ext = uf.name.rsplit(".", 1)[-1].lower() if "." in uf.name else "?"
+            color = EXT_COLORS.get(raw_ext, "#8b949e")
+            ext_safe = html.escape(raw_ext.upper(), quote=True)
+            display_name = uf.name[:22] + ("…" if len(uf.name) > 22 else "")
+            name_safe = html.escape(display_name, quote=True)
+            size_kb = round(uf.size / 1024, 1) if uf.size is not None else "?"
             badge_html += (
                 f'<div class="file-badge">'
-                f'<span class="ext" style="background:{color}">{ext.upper()}</span>'
-                f'{uf.name[:22]}{"…" if len(uf.name)>22 else ""}'
+                f'<span class="ext" style="background:{color}">{ext_safe}</span>'
+                f'{name_safe}'
                 f'<span style="color:#484f58;font-size:0.7rem">{size_kb} KB</span>'
                 f'</div>'
             )
@@ -342,11 +354,7 @@ with st.sidebar:
             status   = st.empty()
 
             for i, uf in enumerate(uploaded_files):
-                status.markdown(
-                    f'<span style="font-size:0.8rem;color:#8b949e">Indexing '
-                    f'<code style="color:#58a6ff">{uf.name}</code>…</span>',
-                    unsafe_allow_html=True,
-                )
+                status.caption(f"Indexing {uf.name}…")
                 progress.progress((i) / len(uploaded_files), text=f"{i}/{len(uploaded_files)} files")
 
                 try:
@@ -354,6 +362,7 @@ with st.sidebar:
                     resp = requests.post(
                         f"{API_BASE}/index/upload",
                         files={"file": (uf.name, file_bytes, uf.type or "application/octet-stream")},
+                        headers=_api_headers(),
                         timeout=300,
                     )
                     if resp.ok:
@@ -384,7 +393,7 @@ with st.sidebar:
     else:
         st.markdown(
             '<p style="font-size:0.78rem;color:#484f58;margin:4px 0 0">'
-            'Supported: PDF, Markdown, TXT, Word, Excel</p>',
+            'Supported: PDF, Markdown, TXT, Word</p>',
             unsafe_allow_html=True,
         )
 
@@ -395,7 +404,7 @@ with col_q:
     st.markdown('<div class="query-label">// ask anything about the indexed codebase & documents</div>', unsafe_allow_html=True)
     query = st.text_area(
         "query",
-        placeholder="Where is JWT authentication implemented?\nWhat tables are in the Q1 Sales sheet?\nSummarise the architecture document.",
+        placeholder="Where is JWT authentication implemented?\nWhich functions call verify_citations?\nSummarise the architecture document.",
         height=90,
         label_visibility="collapsed",
     )
@@ -425,6 +434,7 @@ if ask_clicked and query.strip():
             resp = requests.post(
                 f"{API_BASE}/ask",
                 json={"query": query.strip(), "source_type": source_type_map[scope]},
+                headers=_api_headers(),
                 timeout=120,
             )
     except requests.RequestException as exc:
@@ -434,39 +444,43 @@ if ask_clicked and query.strip():
         data = resp.json()
 
         # ── Confidence + iterations badges ────────────────────────────────
-        conf = data.get("confidence", "low")
-        iters = data.get("iterations", 1)
+        conf = str(data.get("confidence", "low"))
+        iters = str(data.get("iterations", 1))
         conf_color = {"high": "#3fb950", "medium": "#d29922", "low": "#f85149"}.get(conf, "#8b949e")
         st.markdown(
             f'<div style="display:flex;gap:8px;margin:8px 0 12px">'
             f'<span style="background:#21262d;border:1px solid {conf_color};border-radius:20px;'
             f'padding:2px 10px;font-size:0.75rem;font-family:JetBrains Mono,monospace;color:{conf_color}">'
-            f'confidence: {conf}</span>'
+            f'confidence: {html.escape(conf, quote=True)}</span>'
             f'<span style="background:#21262d;border:1px solid #30363d;border-radius:20px;'
             f'padding:2px 10px;font-size:0.75rem;font-family:JetBrains Mono,monospace;color:#8b949e">'
-            f'iterations: {iters}</span>'
+            f'iterations: {html.escape(iters, quote=True)}</span>'
             f'</div>',
             unsafe_allow_html=True,
         )
 
-        # ── Agent plan (collapsed by default) ─────────────────────────────
-        with st.expander("🧠  Agent plan  ·  click to expand"):
+        # ── Agent trace & citations (collapsed by default) ────────────────
+        with st.expander("🔍  Agent trace & citations  ·  click to expand"):
             ic1, ic2 = st.columns(2)
             with ic1:
-                st.markdown(f"**Intent:** `{data.get('intent','unknown')}`")
                 st.markdown(f"**Scope:** `{data.get('source_type','cross')}`")
-                rewritten = data.get("rewritten_query","")
-                if rewritten and rewritten != data.get("query",""):
-                    st.markdown(f"**Rewritten query:**")
-                    st.code(rewritten, language=None)
-                hyde = data.get("hyde_passage","")
-                if hyde:
-                    st.markdown(f"**HyDE passage:**")
-                    st.caption(hyde)
+                reason = data.get("termination_reason", "")
+                if reason:
+                    st.markdown(f"**Termination:** `{reason}`")
+                cites = (data.get("guardrails") or {}).get("citations") or {}
+                if cites.get("verified"):
+                    st.markdown(f"**Verified citations:** {len(cites['verified'])}")
+                if cites.get("unverified"):
+                    st.markdown(f"**Unverified citations:** `{cites['unverified']}`")
             with ic2:
-                st.markdown("**Sub-queries issued:**")
-                for sq in data.get("sub_queries", []):
-                    st.markdown(f"- `{sq}`")
+                calls = data.get("tool_calls") or []
+                st.markdown(f"**Tool calls ({len(calls)}):**")
+                if calls:
+                    for tc in calls:
+                        status = tc.get("status", "ok")
+                        st.markdown(f"- `{tc.get('name', '?')}` ({status})")
+                else:
+                    st.caption("None (answered directly from retrieved context)")
 
         # ── Answer card ────────────────────────────────────────────────────
         st.markdown('<div class="answer-card"><h3>Answer</h3>', unsafe_allow_html=True)

@@ -17,7 +17,7 @@ langgraph==1.2.25
 tree-sitter==0.27.0
 tree-sitter-python==0.25.0
 rank-bm25==0.2.2
-openpyxl==3.1.5
+regex==2026.12.19
 pdfminer.six==20260107
 pypdf==7.4.1
 docx2txt==0.10

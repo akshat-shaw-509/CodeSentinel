@@ -1,12 +1,11 @@
 # CodeSentinel
 
-**Multi-agent code & document RAG system built with LangGraph, intent-adaptive hybrid retrieval (BM25 + vector RRF), cross-encoder/LLM reranking, and `tree-sitter` AST chunking.**
+**Focused code & document RAG assistant built with FastAPI, ChromaDB, BM25 + RRF hybrid retrieval, CrossEncoder reranking, `tree-sitter` AST chunking, and a single bounded tool-using LangGraph agent.**
 
-![CI](https://github.com/<your-username>/CodeSentinel/actions/workflows/ci.yml/badge.svg)
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-CodeSentinel indexes Python repositories and technical documents (`.pdf`, `.md`, `.txt`, `.docx`, `.xlsx`, `.xls`) into a unified knowledge base and answers questions using a bounded, self-correcting 5-stage agent pipeline rather than naive single-shot vector search.
+CodeSentinel indexes Python repositories and technical documents (`.pdf`, `.md`, `.txt`, `.docx`) into a unified knowledge base and answers questions with grounded, deterministically verified citations.
 
 ---
 
@@ -14,43 +13,51 @@ CodeSentinel indexes Python repositories and technical documents (`.pdf`, `.md`,
 
 ```mermaid
 flowchart LR
-    Q["User Query"] --> P["Stage 1: Plan\nRewrite + Sub-queries\n+ HyDE + Intent"]
-    P --> R["Stage 2: Retrieve\nIntent-adaptive BM25/Vector\nRRF Fusion (fetch_k)"]
-    R --> RR["Stage 3: Rerank\nCrossEncoder (Path A)\nor LLM Scorer (Path B)"]
-    RR --> CF["Stage 4: Context Fusion\nRanked Headers + Truncation"]
-    CF --> RV["Stage 5: Review\nAnswer + Confidence\n+ Follow-up Queries"]
-    RV -->|"confidence != high\nand followups\nand iter < MAX"| R
-    RV -->|"high or max iter"| OUT["Structured Response\n+ QueryLog Telemetry"]
+    Q["User Query"] --> Prep["1. Prepare Query\nNormalize & validate\n(preserves identifiers)"]
+    Prep --> Ret["2. Hybrid Retrieval\nBM25 (0.25) + Vector (0.75)\nvia RRF (fetch_k=20)"]
+    Ret --> RR["3. Rerank\nCrossEncoder (cap=15)\nor LLM fallback"]
+    RR --> Ag["4. Bounded Tool-Using Agent\nAnswers directly if enough context;\nelse calls read-only tools (<= MAX_TOOL_CALLS)"]
+    Ag --> Val["5. Deterministic Validation\nSecret redaction, exact citations,\nconfidence & safe abstention"]
+    Val --> OUT["Answer + Guardrail Report\n+ Request Telemetry"]
 ```
 
-### Key LLM & RAG Engineering Features
+### Why This Design
 
-- **5-stage LangGraph pipeline** (`app/agent/graph.py`): query rewriting, multi-angle decomposition, HyDE hypothetical passages, expanded-pool retrieval, reranking, context fusion, and confidence-gated iterative retrieval.
-- **Intent-adaptive hybrid retrieval** (`app/agent/intent_routing.py`): classifies every query into one of 7 intents (`find_definition`, `find_config`, `explain_usage`, `identify_bug`, `trace_logic`, `compare_implementations`, `summarize_module`). Exact-match lookups lean heavily on BM25 with tight fetch pools; broad reasoning intents lean on dense embeddings with wider candidate pools before reranking.
-- **Reciprocal Rank Fusion (RRF)**: merges BM25 keyword search and ChromaDB HNSW vector search without brittle score normalization across retrievers.
-- **Dual-path reranking** (`app/agent/reranker.py`): automatically uses a local `sentence-transformers` CrossEncoder (`ms-marco-MiniLM-L-6-v2`) when installed (`pip install -e ".[rerank]"`), or falls back to batched LLM scoring with zero extra dependencies.
-- **Structure-aware chunking**:
-  - **Code:** `tree-sitter` AST extraction of Python functions and classes with line-range metadata (`app/rag/parser.py`).
-  - **Docs:** Markdown header breadcrumbs, PDFMiner boilerplate filtering, DOCX paragraphs, and Excel sheets rendered as TSV blocks (`app/rag/doc_chunker.py`).
-- **Fail-soft persistence & deduplication**: SQLAlchemy (`IndexedSource`, `QueryLog`) tracks SHA-256 content hashes (skipping redundant re-embedding on unchanged uploads), lightweight repo fingerprints, version history, and per-query telemetry (`intent`, `confidence`, `iterations`, `latency_ms`).
-- **OpenAI & OpenRouter compatible**: auto-routes `sk-or-...` keys to OpenRouter (`app/config.py`).
+Instead of three separate LLM agents (Planner, Researcher, Reviewer) plus HyDE and dynamic query rewriting, CodeSentinel uses **one bounded tool-using LLM agent** paired with **deterministic validation**:
+
+- **Lower latency & cost:** avoids extra LLM calls for planning or self-reviewing every query.
+- **Easier to debug & explain:** retrieval uses a single global hybrid config (`BM25_WEIGHT=0.25`, `VECTOR_WEIGHT=0.75`) and predictable tool budgets.
+- **Reliable citations:** exact repo-relative path matching, line-range containment, and document page/section verification run deterministically in Python — never left to an LLM's self-rating.
+
+### Core Engineering Features
+
+- **AST-aware code & document ingestion** (`app/rag/parser.py`, `app/rag/doc_chunker.py`):
+  - **Python:** `tree-sitter` parsing preserving functions, methods (splitting large classes), classes, decorators, module-level imports/constants, and `__main__` blocks with syntax-error fallback.
+  - **Documents:** per-page PDF extraction (`pypdf`) with conservative repeated-header filtering, Markdown header breadcrumbs, UTF-8-safe TXT splitting, and stdlib ZIP/XML DOCX parsing (headings + paragraphs + tables).
+- **Reliable incremental indexing** (`app/services/indexing.py`, `app/rag/vectordb.py`):
+  - File-level SHA-256 hashing for added/modified/deleted/renamed files and `CODE_PIPELINE_VERSION` tracking.
+  - Failure-safe `VectorStore.apply_changes()` commits (pre-embed → insert → verify → delete stale → swap BM25 corpus).
+  - Persistent BM25 corpus hydration on restart with cache invalidation on writes.
+- **Hybrid retrieval & reranking** (`app/agent/retriever.py`, `app/agent/reranker.py`):
+  - Code-aware BM25 tokenization (preserves snake_case, camelCase, and numeric codes like `404`/`8000`) + ChromaDB dense embeddings fused via Reciprocal Rank Fusion (RRF).
+  - Local `sentence-transformers` CrossEncoder (`cross-encoder/ms-marco-MiniLM-L-6-v2`, capped at `MAX_RERANK_CANDIDATES=15`) with safe finite-score checks and order-preserving fallback.
+- **Read-only agent tools** (`app/agent/tools.py`, `app/agent/tools_phase2.py`):
+  - `search_codebase`, `find_symbol`, `read_file_range`, `grep_codebase` (ReDoS timeout protected), `list_indexed_sources`, `get_file_outline`, `find_callers`, `find_imports` (with relative import resolution), `list_doc_sections`, `read_doc_section`.
+  - Deduplicated tool calls, malformed-arg rejection, and partial evidence preservation on tool or LLM failures.
+- **Security & guardrails** (`app/guardrails.py`, `app/services/fs_safety.py`, `app/prompts/registry.py`):
+  - Canonical `realpath` + `commonpath` filesystem containment and symlink-safe directory traversal.
+  - Regex ReDoS timeout protection (`regex`, `0.25s`).
+  - Secret redaction for 12 credential formats across context, tool results, logs, and API responses.
+  - Prompt-injection heuristics and XML tag-escaped untrusted content boundaries.
+  - Optional constant-time API-key auth (`CODESENTINEL_API_KEY`) and `ALLOWED_INDEX_ROOTS`.
+  - Exact repo-relative citation verification, line-range containment, completeness check, and safe abstention.
+- **Observability** (`app/observability.py`): per-request `X-Request-ID`, structured JSON logging option, SQLite `QueryLog` history, and `/api/v1/metrics`.
 
 ---
 
 ## Quickstart
 
-### Option 1: Docker Compose (Recommended)
-
-```bash
-cp .env.example .env
-# Add your OPENAI_API_KEY (or OpenRouter sk-or-... key) to .env
-docker compose up --build
-```
-
-- FastAPI docs: `http://localhost:8000/docs`
-- Streamlit UI: `http://localhost:8501`
-
-### Option 2: Local Development
+### Local Development
 
 ```bash
 python -m venv .venv
@@ -58,7 +65,7 @@ source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"          # Add ".[rerank]" for local CrossEncoder, ".[eval]" for RAGAS
 
 cp .env.example .env
-# Set OPENAI_API_KEY in .env
+# Configure OPENAI_API_KEY (or OpenRouter sk-or-... / Ollama) in .env
 
 # Terminal 1 — FastAPI backend
 uvicorn app.main:app --reload
@@ -67,79 +74,79 @@ uvicorn app.main:app --reload
 streamlit run frontend/app.py
 ```
 
+### Docker Compose
+
+```bash
+cp .env.example .env
+docker compose up --build
+```
+
+- FastAPI docs: `http://localhost:8000/docs`
+- Streamlit UI: `http://localhost:8501`
+
 ---
 
 ## API Endpoints
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/api/v1/health` | Liveness check |
-| `GET` | `/api/v1/stats` | Chunk counts, hybrid search status, retrieval weights |
+| `GET` | `/api/v1/health` | Liveness check (public) |
+| `GET` | `/api/v1/stats` | Chunk counts, hybrid search status, global weights |
 | `GET` | `/api/v1/sources` | Persisted index version history |
 | `GET` | `/api/v1/queries/recent` | Recent `QueryLog` telemetry rows |
-| `POST` | `/api/v1/ask` | Query indexed code/docs (`source_type`: `"code"`, `"doc"`, or omit for cross-search) |
-| `POST` | `/api/v1/index/local` | Index a local Python repository directory |
-| `POST` | `/api/v1/index/document` | Index a local document file |
-| `POST` | `/api/v1/index/upload` | Upload & index `.pdf`, `.md`, `.txt`, `.docx`, `.xlsx`, `.xls` (max 50 MB) |
+| `GET` | `/api/v1/metrics` | Prometheus-format runtime metrics |
+| `GET` | `/api/v1/observability/summary` | Aggregated query telemetry summary |
+| `POST` | `/api/v1/ask` | Query indexed code/docs (`source_type`: `"code"`, `"doc"`, or omit) |
+| `POST` | `/api/v1/index/local` | Incrementally index a permitted local Python repository |
+| `POST` | `/api/v1/index/document` | Index a local `.pdf`, `.md`, `.txt`, or `.docx` file |
+| `POST` | `/api/v1/index/upload` | Upload & index `.pdf`, `.md`, `.txt`, or `.docx` (max 50 MB) |
 
 ---
 
-## Configuration
+## Key Configuration
 
 | Variable | Default | Description |
 |---|---|---|
-| `OPENAI_API_KEY` | *(required)* | OpenAI or OpenRouter (`sk-or-...`) API key |
+| `OPENAI_API_KEY` | *(required)* | OpenAI, OpenRouter (`sk-or-...`), or Ollama key |
 | `OPENAI_BASE_URL` | auto | Custom OpenAI-compatible endpoint |
-| `OPENAI_MODEL` | `gpt-4o-mini` | Chat model for planner, reviewer, and LLM reranker fallback |
-| `OPENAI_EMBEDDING_MODEL` | `text-embedding-3-small` | Embedding model for ChromaDB |
-| `INTENT_ROUTING_ENABLED` | `true` | Toggle intent-adaptive BM25/vector weights & pool sizing |
-| `RETRIEVER_FETCH_K` | `20` | Base candidate pool fetched before reranking |
-| `RERANKER_TOP_K` | `5` | Chunks kept after reranking |
-| `MAX_RAG_ITERATIONS` | `2` | Cap on self-correction retrieval loops |
-| `DATABASE_URL` | `sqlite:///./data/codesentinel.db` | SQLAlchemy URL (SQLite, Postgres, or MySQL) |
+| `OPENAI_MODEL` | `gpt-4o-mini` | Chat model for the single tool-using agent |
+| `EMBEDDING_PROVIDER` | `openai` | `openai` or local `huggingface` (`sentence-transformers`) |
+| `OPENAI_EMBEDDING_MODEL` | `text-embedding-3-small` | Embedding model name |
+| `BM25_WEIGHT` / `VECTOR_WEIGHT` | `0.25` / `0.75` | Global hybrid RRF weights (normalized automatically) |
+| `RETRIEVER_FETCH_K` | `20` | Candidate pool fetched before reranking |
+| `RERANKER_ENABLED` | `true` | Toggle CrossEncoder / LLM reranking |
+| `MAX_RERANK_CANDIDATES` | `15` | Cap on candidates passed to the reranker |
+| `TOOLS_ENABLED` / `MAX_TOOL_CALLS` | `true` / `4` | Toggle and bound read-only tool calls |
+| `CODESENTINEL_API_KEY` | *(unset)* | Optional API key protecting non-health endpoints |
+| `ALLOWED_INDEX_ROOTS` | cwd + uploads | Directories permitted for server-side indexing |
 
 ---
 
 ## Testing & Evaluation
 
-### Unit Tests & Linting (No API Key Required)
-
 ```bash
-ruff check app eval tests
-pytest -m "not integration"
+# Linting & unit tests (no API key required)
+ruff check app eval tests frontend
+pytest -v
+
+# Guardrail regression check
+python -m eval.guardrail_eval
+
+# Retrieval ablation (legacy harness, uses local Hugging Face embeddings or OPENAI_API_KEY)
+python -m eval.eval_metrics --labels eval/eval_dev_v3.json --k 5
+python -m eval.eval_metrics --labels eval/eval_heldout_v3.json --k 5
+
+# Phase 2 evaluation suite (JSON + CSV + Markdown reports + BM25/Vector diagnostics)
+python -m eval.phase2_eval --labels eval/eval_dev_v4.json --mode retrieval --output-dir eval/reports
+python -m eval.phase2_eval --labels eval/eval_heldout_v4.json --mode retrieval --output-dir eval/reports
+
+# Full end-to-end answer quality eval (requires live OpenAI-compatible chat LLM)
+python -m eval.phase2_eval --labels eval/eval_dev_v4.json --mode e2e --output-dir eval/reports
 ```
 
-### Retrieval & Agent Ablations
-
-```bash
-# Compare Vector-only vs. Hybrid (fixed) vs. Hybrid + Intent vs. Hybrid + Intent + Rerank
-python -m eval.eval_metrics --repo-path . --k 5 --output METRICS.md
-
-# Include Planner (HyDE + multi-query) and unanswerable abstention accuracy
-python -m eval.eval_metrics --repo-path . --k 5 --include-agent --output METRICS.md
-
-# Optional end-to-end RAGAS metrics against a running backend
-python -m eval.ragas_eval --api-base http://localhost:8000/api/v1 --labels eval/eval_labels.json
-```
-
-See [`METRICS.md`](METRICS.md) for the benchmark table and dataset details (`eval/eval_labels.json`).
+See [`METRICS.md`](METRICS.md) for saved retrieval benchmark results across development, held-out, and external repository (`pallets/itsdangerous`) splits, plus generated artifacts under [`eval/reports/`](eval/reports/).
 
 ---
-
-## Design Decisions & Trade-offs
-
-- **Explainable intent lookup table vs. learned router:** `intent_routing.py` uses an explicit table of BM25/vector weights and `fetch_k` multipliers so retrieval shifts can be reasoned about, tuned from ablation results, and rolled back cleanly via `INTENT_ROUTING_ENABLED=false`.
-- **Fail-soft metadata store:** Logging or deduplication errors never fail a user's `/ask` request.
-- **In-memory BM25 caveat:** Currently `VectorStore._corpus` is held in memory only; after a process restart, searches fall back to pure vector search until documents are re-indexed in that process lifetime. Hydrating `_corpus` from Chroma on startup is the top item on the roadmap.
-
-## Known Limitations & Roadmap
-
-- Hydrate BM25 `_corpus` from Chroma on startup and cache `BM25Retriever` across queries.
-- Include `chunk_index` in document deduplication keys so distinct chunks on the same page/section never collide.
-- Replace regex JSON/markdown parsing in `planner.py` and `reviewer.py` with Pydantic `with_structured_output()`.
-- Track per-stage latency, token usage, and estimated USD cost in `QueryLog`.
-- Scope repository resets to `source_type="code"` so re-indexing a repo doesn't clear uploaded docs.
-- Add deterministic citation verification against retrieved chunk line ranges.
 
 ## License
 

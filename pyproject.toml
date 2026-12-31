@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "codesentinel"
 version = "1.0.0"
-description = "Multi-agent code and document RAG system built with LangGraph, hybrid BM25/vector retrieval, intent-adaptive routing, and reranking."
+description = "Focused code and document RAG system built with LangGraph, hybrid BM25/vector retrieval (RRF), CrossEncoder reranking, and a single bounded tool-using agent."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.11"
@@ -29,7 +29,7 @@ dependencies = [
     "tree-sitter>=0.23.0",
     "tree-sitter-python>=0.23.0",
     "rank-bm25>=0.2.2",
-    "openpyxl>=3.1.0",
+    "regex>=2024.0.0",
     "pdfminer.six>=20231228",
     "pypdf>=4.0.0",
     "docx2txt>=0.8",

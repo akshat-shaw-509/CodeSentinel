@@ -24,27 +24,47 @@ def test_dedup_key_distinguishes_code_and_doc():
         page_content="def f(): pass",
         metadata={"source_type": "code", "file": "a.py", "start_line": 10},
     )
-    doc_doc = Document(
-        page_content="section text",
+    doc_a = Document(
+        page_content="section text A",
+        metadata={"source_type": "doc", "doc_id": "d1", "page": 2, "section": "Intro", "chunk_index": 0},
+    )
+    doc_b = Document(
+        page_content="section text B",
+        metadata={"source_type": "doc", "doc_id": "d1", "page": 2, "section": "Intro", "chunk_index": 1},
+    )
+    legacy_a = Document(
+        page_content="legacy chunk 1",
+        metadata={"source_type": "doc", "doc_id": "d1", "page": 2, "section": "Intro"},
+    )
+    legacy_b = Document(
+        page_content="legacy chunk 2",
         metadata={"source_type": "doc", "doc_id": "d1", "page": 2, "section": "Intro"},
     )
     assert _dedup_key(code_doc) == ("code", "a.py", 10)
-    assert _dedup_key(doc_doc) == ("doc", "d1", 2, "Intro")
+    assert _dedup_key(doc_a) == ("doc", "d1", 2, "Intro", 0)
+    assert _dedup_key(doc_b) == ("doc", "d1", 2, "Intro", 1)
+    assert _dedup_key(doc_a) != _dedup_key(doc_b)
+    assert _dedup_key(legacy_a) != _dedup_key(legacy_b)
 
 
-def test_retrieve_passes_intent_weights_and_pool_size(monkeypatch):
+def test_retrieve_uses_global_normalized_weights_and_pool_size(monkeypatch):
+    from app.agent.retriever import normalized_hybrid_weights
+    from app.config import config
+
     fake = _FakeVectorStore({"q1": []})
     monkeypatch.setattr("app.agent.retriever.get_vector_store", lambda: fake)
+    monkeypatch.setattr(config, "BM25_WEIGHT", 0.25)
+    monkeypatch.setattr(config, "VECTOR_WEIGHT", 0.75)
+    monkeypatch.setattr(config, "RETRIEVER_FETCH_K", 20)
 
     agent = RetrieverAgent()
-    agent.retrieve("q1", source_type=None, intent="find_config")
-    agent.retrieve("q1", source_type="code", intent="trace_logic")
+    agent.retrieve("q1", source_type=None)
+    agent.retrieve("q1", source_type="code")
 
-    assert fake.calls[0][0] == "search"
-    assert fake.calls[0][3] > fake.calls[1][4]  # find_config BM25 > trace_logic BM25
-    assert fake.calls[1][0] == "filter"
-    assert fake.calls[1][2] == "code"
-    assert fake.calls[1][3] > fake.calls[0][2]  # trace_logic pool > find_config pool
+    assert fake.calls[0] == ("search", "q1", 20, 0.25, 0.75)
+    assert fake.calls[1] == ("filter", "q1", "code", 20, 0.25, 0.75)
+    assert normalized_hybrid_weights(1.0, 3.0) == (0.25, 0.75)
+    assert normalized_hybrid_weights(0.0, 0.0) == (0.0, 1.0)
 
 
 def test_retrieve_multi_merges_and_deduplicates_preserving_order(monkeypatch):
