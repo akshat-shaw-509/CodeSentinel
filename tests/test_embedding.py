@@ -1,6 +1,9 @@
 """Unit tests for embedding provider selection and local Hugging Face wrapper."""
 from __future__ import annotations
 
+import sys
+from types import SimpleNamespace
+
 import numpy as np
 
 from app.rag import embedding as emb_mod
@@ -22,9 +25,10 @@ class _FakeSentenceTransformer:
 
 
 def test_hf_embeddings_uses_encode_document_and_query(monkeypatch):
-    monkeypatch.setattr(
-        "sentence_transformers.SentenceTransformer",
-        _FakeSentenceTransformer,
+    monkeypatch.setitem(
+        sys.modules,
+        "sentence_transformers",
+        SimpleNamespace(SentenceTransformer=_FakeSentenceTransformer),
     )
     wrapper = emb_mod.HuggingFaceLocalEmbeddings("google/embeddinggemma-300m", token="hf_test")
 
