@@ -35,6 +35,8 @@ class Config:
     ANSWER_MAX_TOKENS: int = int(
         os.getenv("ANSWER_MAX_TOKENS", os.getenv("REVIEWER_MAX_TOKENS", "4096"))
     )
+    ANSWER_CACHE_TTL_SECONDS: int = int(os.getenv("ANSWER_CACHE_TTL_SECONDS", "600"))
+    ANSWER_CACHE_MAX_ENTRIES: int = int(os.getenv("ANSWER_CACHE_MAX_ENTRIES", "128"))
 
     # Document chunking
     DOC_CHUNK_SIZE: int = int(os.getenv("DOC_CHUNK_SIZE", "1000"))

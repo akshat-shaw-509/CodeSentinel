@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 from app.api import routes
 from app.config import config
 from app.main import app
+from app.services.answer_cache import answer_cache
 
 
 class _StubStore:
@@ -83,6 +84,44 @@ def test_ask_success_returns_expected_contract(monkeypatch):
     assert data["termination_reason"] == "direct_answer"
     assert data["source_type"] == "code"
     assert len(data["retrieved_chunks_text"]) == 2
+
+
+def test_ask_reuses_cached_answer_until_index_changes(monkeypatch):
+    monkeypatch.setattr(config, "OPENAI_API_KEY", "test-key")
+    store = _StubStore(count=5)
+    store.corpus_version = 1
+    monkeypatch.setattr(routes, "get_vector_store", lambda: store)
+    monkeypatch.setattr(routes, "log_query", lambda **kwargs: None)
+    calls = []
+
+    def fake_agent(query, source_type=None):
+        calls.append(query)
+        return {
+            "answer": "Cached answer",
+            "confidence": "high",
+            "query": query,
+            "iteration": 1,
+            "termination_reason": "direct_answer",
+            "tool_calls": [],
+            "guardrail_report": {},
+            "retrieved_chunks_text": ["evidence"],
+        }
+
+    answer_cache.clear()
+    monkeypatch.setattr(routes, "run_agent", fake_agent)
+    client = TestClient(app)
+
+    first = client.post("/api/v1/ask", json={"query": "Where is auth?"}).json()
+    second = client.post("/api/v1/ask", json={"query": "  where is AUTH?  "}).json()
+    assert first["cache_hit"] is False
+    assert second["cache_hit"] is True
+    assert len(calls) == 1
+
+    store.corpus_version += 1
+    third = client.post("/api/v1/ask", json={"query": "Where is auth?"}).json()
+    assert third["cache_hit"] is False
+    assert len(calls) == 2
+    answer_cache.clear()
 
 
 def test_upload_rejects_unsupported_extension(monkeypatch):

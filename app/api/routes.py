@@ -15,6 +15,7 @@ from app.guardrails import check_query_input, redact_secrets
 from app.observability import end_trace, metrics, start_trace, tracing_status
 from app.rag.doc_chunker import SUPPORTED_EXTENSIONS
 from app.rag.vectordb import get_vector_store
+from app.services.answer_cache import answer_cache
 from app.services.indexing import (
     index_code_repository_with_stats,
     index_document,
@@ -234,7 +235,25 @@ def ask(req: QueryRequest):
     trace_token, trace = start_trace()
     try:
         started = time.monotonic()
-        state = run_agent(req.query.strip(), source_type=req.source_type)
+        normalized_question = " ".join(req.query.casefold().split())
+        cache_key = (
+            normalized_question,
+            req.source_type or "cross",
+            store,
+            getattr(store, "corpus_version", 0),
+            config.OPENAI_MODEL,
+            config.EMBEDDING_PROVIDER,
+            config.EMBEDDING_MODEL,
+            config.BM25_WEIGHT,
+            config.VECTOR_WEIGHT,
+            config.RERANKER_ENABLED,
+            config.RERANKER_MODEL,
+            config.TOOLS_ENABLED,
+            config.MAX_TOOL_CALLS,
+        )
+        cached_state = answer_cache.get(cache_key)
+        cache_hit = cached_state is not None
+        state = cached_state or run_agent(req.query.strip(), source_type=req.source_type)
         latency_ms = round((time.monotonic() - started) * 1000)
 
         plan = state.get("plan") or {}
@@ -259,6 +278,22 @@ def ask(req: QueryRequest):
             )
         if input_check.warned:
             guardrail_report["input_warnings"] = list(input_check.matched_rules)
+
+        if not cache_hit and state.get("termination_reason") != "agent_error":
+            answer_cache.put(
+                cache_key,
+                {
+                    "answer": safe_answer,
+                    "confidence": state.get("confidence", "low"),
+                    "query": state.get("query") or req.query.strip(),
+                    "tool_calls": tool_calls,
+                    "termination_reason": state.get("termination_reason", ""),
+                    "iteration": state.get("iteration", 1),
+                    "guardrail_report": guardrail_report,
+                    "retrieved_chunks_text": safe_chunks,
+                    "plan": plan,
+                },
+            )
 
         metrics.record_ask(
             latency_ms=latency_ms,
@@ -303,6 +338,7 @@ def ask(req: QueryRequest):
             "tool_calls":         tool_calls,
             "termination_reason": state.get("termination_reason", ""),
             "iterations":         state.get("iteration", 1),
+            "cache_hit":          cache_hit,
             "guardrails":         guardrail_report,
             "telemetry":          telemetry,
             "latency_ms":         latency_ms,

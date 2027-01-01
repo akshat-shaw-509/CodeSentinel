@@ -102,6 +102,12 @@ class VectorStore:
         self._build_chroma()
         self._hydrate_corpus()
 
+    @property
+    def corpus_version(self) -> int:
+        """Monotonic process-local version, bumped whenever indexed content changes."""
+        with self._lock:
+            return self._corpus_version
+
     def _invalidate_bm25_cache(self) -> None:
         """Invalidate cached BM25Retriever instances. Caller holds self._lock."""
         self._corpus_version += 1
