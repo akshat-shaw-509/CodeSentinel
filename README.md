@@ -107,9 +107,12 @@ docker compose up --build
 
 | Variable | Default | Description |
 |---|---|---|
-| `OPENAI_API_KEY` | *(required)* | OpenAI, OpenRouter (`sk-or-...`), or Ollama key |
-| `OPENAI_BASE_URL` | auto | Custom OpenAI-compatible endpoint |
+| `OPENAI_API_KEY` | *(required)* | Chat provider key (OpenAI, OpenRouter, Groq, or Ollama-compatible) |
+| `OPENAI_BASE_URL` | auto | Chat provider's OpenAI-compatible endpoint |
 | `OPENAI_MODEL` | `gpt-4o-mini` | Chat model for the single tool-using agent |
+| `EMBEDDING_API_KEY` | falls back to `OPENAI_API_KEY` | Optional separate embeddings API key |
+| `EMBEDDING_BASE_URL` | OpenAI default | Optional separate embeddings endpoint; leave unset for OpenAI |
+| `OPENAI_EMBEDDING_MODEL` | `text-embedding-3-small` | Embeddings model |
 | `EMBEDDING_PROVIDER` | `openai` | `openai` or local `huggingface` (`sentence-transformers`) |
 | `OPENAI_EMBEDDING_MODEL` | `text-embedding-3-small` | Embedding model name |
 | `BM25_WEIGHT` / `VECTOR_WEIGHT` | `0.25` / `0.75` | Global hybrid RRF weights (normalized automatically) |

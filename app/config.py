@@ -19,11 +19,13 @@ class Config:
         if _is_openrouter and "/" not in _raw_model
         else _raw_model
     )
+    EMBEDDING_API_KEY: str = os.getenv("EMBEDDING_API_KEY", OPENAI_API_KEY).strip()
+    EMBEDDING_BASE_URL: str = os.getenv("EMBEDDING_BASE_URL", "").strip()
     _raw_embed_model: str = os.getenv("OPENAI_EMBEDDING_MODEL", "").strip()
     OPENAI_EMBEDDING_MODEL: str = (
         _raw_embed_model
         if _raw_embed_model
-        else ("openai/text-embedding-3-small" if _is_openrouter else "text-embedding-3-small")
+        else "text-embedding-3-small"
     )
     EMBEDDING_PROVIDER: str = os.getenv("EMBEDDING_PROVIDER", "openai").strip().lower()
     HF_TOKEN: str = os.getenv("HF_TOKEN", "").strip()

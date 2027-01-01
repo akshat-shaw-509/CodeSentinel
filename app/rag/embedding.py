@@ -63,8 +63,8 @@ def get_embedding_model() -> Embeddings:
         return _cached_hf_embedder
 
     return OpenAIEmbeddings(
-        api_key=config.OPENAI_API_KEY or None,
-        base_url=config.OPENAI_BASE_URL or None,
+        api_key=config.EMBEDDING_API_KEY or None,
+        base_url=config.EMBEDDING_BASE_URL or None,
         model=config.OPENAI_EMBEDDING_MODEL,
         # Send raw strings so OpenAI-compatible providers like OpenRouter accept the request.
         check_embedding_ctx_length=False,
