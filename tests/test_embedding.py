@@ -62,8 +62,8 @@ def test_get_embedding_model_selects_huggingface(monkeypatch):
 
 def test_get_embedding_model_defaults_to_openai(monkeypatch):
     monkeypatch.setattr(emb_mod.config, "EMBEDDING_PROVIDER", "openai")
-    monkeypatch.setattr(emb_mod.config, "OPENAI_API_KEY", "sk-test")
-    monkeypatch.setattr(emb_mod.config, "OPENAI_BASE_URL", "")
+    monkeypatch.setattr(emb_mod.config, "EMBEDDING_API_KEY", "sk-test")
+    monkeypatch.setattr(emb_mod.config, "EMBEDDING_BASE_URL", "")
     monkeypatch.setattr(emb_mod.config, "OPENAI_EMBEDDING_MODEL", "text-embedding-3-small")
 
     model = emb_mod.get_embedding_model()
