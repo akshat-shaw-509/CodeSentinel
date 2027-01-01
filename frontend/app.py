@@ -7,9 +7,19 @@ Supports:
 """
 import html
 import os
+import re
 
 import requests
 import streamlit as st
+
+
+def _format_answer_markdown(text: str) -> str:
+    """Convert LaTeX \\[...\\] / \\(...\\) delimiters to Streamlit-friendly $$ / $."""
+    if not text:
+        return ""
+    text = re.sub(r"\\\[\s*(.*?)\s*\\\]", r"\n$$\n\1\n$$\n", text, flags=re.DOTALL)
+    text = re.sub(r"\\\(\s*(.*?)\s*\\\)", r"$\1$", text, flags=re.DOTALL)
+    return text
 
 API_BASE = os.getenv("API_BASE", "http://localhost:8000/api/v1").rstrip("/")
 CODESENTINEL_API_KEY = os.getenv("CODESENTINEL_API_KEY", "").strip()
@@ -483,9 +493,14 @@ if ask_clicked and query.strip():
                     st.caption("None (answered directly from retrieved context)")
 
         # ── Answer card ────────────────────────────────────────────────────
-        st.markdown('<div class="answer-card"><h3>Answer</h3>', unsafe_allow_html=True)
-        st.markdown(data.get("answer", ""))
-        st.markdown('</div>', unsafe_allow_html=True)
+        with st.container(border=True):
+            st.markdown(
+                '<div style="font-family:JetBrains Mono,monospace;font-size:0.78rem;'
+                'letter-spacing:0.1em;text-transform:uppercase;color:#58a6ff;margin-bottom:10px">'
+                'Answer</div>',
+                unsafe_allow_html=True,
+            )
+            st.markdown(_format_answer_markdown(data.get("answer", "")))
 
     elif resp is not None:
         _detail = (
