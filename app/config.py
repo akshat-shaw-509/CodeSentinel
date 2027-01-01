@@ -21,13 +21,8 @@ class Config:
     )
     EMBEDDING_API_KEY: str = os.getenv("EMBEDDING_API_KEY", OPENAI_API_KEY).strip()
     EMBEDDING_BASE_URL: str = os.getenv("EMBEDDING_BASE_URL", "").strip()
-    _raw_embed_model: str = os.getenv("OPENAI_EMBEDDING_MODEL", "").strip()
-    OPENAI_EMBEDDING_MODEL: str = (
-        _raw_embed_model
-        if _raw_embed_model
-        else "text-embedding-3-small"
-    )
-    EMBEDDING_PROVIDER: str = os.getenv("EMBEDDING_PROVIDER", "openai").strip().lower()
+    EMBEDDING_PROVIDER: str = os.getenv("EMBEDDING_PROVIDER", "fastembed").strip().lower()
+    EMBEDDING_MODEL: str = os.getenv("EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5").strip()
     HF_TOKEN: str = os.getenv("HF_TOKEN", "").strip()
     CHROMA_PERSIST_DIR: str = os.getenv(
         "CHROMA_PERSIST_DIR",

@@ -110,11 +110,9 @@ docker compose up --build
 | `OPENAI_API_KEY` | *(required)* | Chat provider key (OpenAI, OpenRouter, Groq, or Ollama-compatible) |
 | `OPENAI_BASE_URL` | auto | Chat provider's OpenAI-compatible endpoint |
 | `OPENAI_MODEL` | `gpt-4o-mini` | Chat model for the single tool-using agent |
-| `EMBEDDING_API_KEY` | falls back to `OPENAI_API_KEY` | Optional separate embeddings API key |
-| `EMBEDDING_BASE_URL` | OpenAI default | Optional separate embeddings endpoint; leave unset for OpenAI |
-| `OPENAI_EMBEDDING_MODEL` | `text-embedding-3-small` | Embeddings model |
-| `EMBEDDING_PROVIDER` | `openai` | `openai` or local `huggingface` (`sentence-transformers`) |
-| `OPENAI_EMBEDDING_MODEL` | `text-embedding-3-small` | Embedding model name |
+| `EMBEDDING_PROVIDER` | `fastembed` | Local ONNX embeddings (`fastembed`) or optional hosted OpenAI-compatible embeddings |
+| `EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | Local embedding model name; no per-request API charge |
+| `EMBEDDING_API_KEY` / `EMBEDDING_BASE_URL` | *(optional)* | Credentials and endpoint for paid hosted embeddings |
 | `BM25_WEIGHT` / `VECTOR_WEIGHT` | `0.25` / `0.75` | Global hybrid RRF weights (normalized automatically) |
 | `RETRIEVER_FETCH_K` | `20` | Candidate pool fetched before reranking |
 | `RERANKER_ENABLED` | `true` | Toggle CrossEncoder / LLM reranking |

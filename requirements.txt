@@ -21,3 +21,4 @@ regex==2026.12.19
 pdfminer.six==20260107
 pypdf==7.4.1
 docx2txt==0.10
+fastembed>=0.7.3

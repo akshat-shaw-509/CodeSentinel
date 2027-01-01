@@ -33,6 +33,7 @@ dependencies = [
     "pdfminer.six>=20231228",
     "pypdf>=4.0.0",
     "docx2txt>=0.8",
+    "fastembed>=0.7.3",
 ]
 
 [project.optional-dependencies]
