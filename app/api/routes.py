@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import re
 import secrets
@@ -14,6 +15,7 @@ from app.config import config
 from app.guardrails import check_query_input, redact_secrets
 from app.observability import end_trace, metrics, start_trace, tracing_status
 from app.rag.doc_chunker import SUPPORTED_EXTENSIONS
+from app.rag.embedding import embed_for_semantic_cache
 from app.rag.vectordb import get_vector_store
 from app.services.answer_cache import answer_cache
 from app.services.indexing import (
@@ -23,6 +25,7 @@ from app.services.indexing import (
 from app.services.metadata import get_observability_summary, log_query
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 def require_api_key(
@@ -252,8 +255,27 @@ def ask(req: QueryRequest):
             config.MAX_TOOL_CALLS,
         )
         cached_state = answer_cache.get(cache_key)
+        cache_kind = "exact" if cached_state is not None else "miss"
+        cache_similarity = None
+        query_embedding = None
+        namespace = cache_key[1:]
+        if cached_state is None and config.SEMANTIC_CACHE_ENABLED:
+            try:
+                query_embedding = embed_for_semantic_cache(req.query.strip())
+                semantic_match = answer_cache.find_semantic(
+                    namespace,
+                    query_embedding,
+                    config.SEMANTIC_CACHE_THRESHOLD,
+                )
+                if semantic_match is not None:
+                    cached_state, cache_similarity = semantic_match
+                    cached_state["query"] = req.query.strip()
+                    cache_kind = "semantic"
+            except Exception as exc:
+                # Cache lookup is an optimization; embedding failures must not block normal QA.
+                logger.warning("Semantic answer-cache lookup skipped (%s)", exc)
         cache_hit = cached_state is not None
-        state = cached_state or run_agent(req.query.strip(), source_type=req.source_type)
+        state = cached_state if cache_hit else run_agent(req.query.strip(), source_type=req.source_type)
         latency_ms = round((time.monotonic() - started) * 1000)
 
         plan = state.get("plan") or {}
@@ -293,6 +315,8 @@ def ask(req: QueryRequest):
                     "retrieved_chunks_text": safe_chunks,
                     "plan": plan,
                 },
+                namespace=namespace,
+                embedding=query_embedding,
             )
 
         metrics.record_ask(
@@ -339,6 +363,8 @@ def ask(req: QueryRequest):
             "termination_reason": state.get("termination_reason", ""),
             "iterations":         state.get("iteration", 1),
             "cache_hit":          cache_hit,
+            "cache_type":         cache_kind,
+            "cache_similarity":   cache_similarity,
             "guardrails":         guardrail_report,
             "telemetry":          telemetry,
             "latency_ms":         latency_ms,

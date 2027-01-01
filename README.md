@@ -118,7 +118,8 @@ docker compose up --build
 | `RERANKER_ENABLED` | `true` | Toggle CrossEncoder / LLM reranking |
 | `MAX_RERANK_CANDIDATES` | `15` | Cap on candidates passed to the reranker |
 | `TOOLS_ENABLED` / `MAX_TOOL_CALLS` | `true` / `4` | Toggle and bound read-only tool calls |
-| `ANSWER_CACHE_TTL_SECONDS` / `ANSWER_CACHE_MAX_ENTRIES` | `600` / `128` | Bounded in-memory cache for successful repeated answers |
+| `ANSWER_CACHE_TTL_SECONDS` / `ANSWER_CACHE_MAX_ENTRIES` | `600` / `128` | Bounded in-memory exact and semantic answer cache |
+| `SEMANTIC_CACHE_ENABLED` / `SEMANTIC_CACHE_THRESHOLD` | `true` / `0.94` | Enable local-embedding similarity matches; only high-confidence answers are reused semantically |
 | `CODESENTINEL_API_KEY` | *(unset)* | Optional API key protecting non-health endpoints |
 | `ALLOWED_INDEX_ROOTS` | cwd + uploads | Directories permitted for server-side indexing |
 

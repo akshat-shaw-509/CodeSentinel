@@ -62,3 +62,11 @@ def get_embedding_model() -> Embeddings:
         # Send raw strings so OpenAI-compatible providers like OpenRouter accept the request.
         check_embedding_ctx_length=False,
     )
+
+
+def embed_for_semantic_cache(text: str) -> List[float]:
+    """Create a query vector locally so semantic cache checks never call a paid API."""
+    global _cached_fast_embedder
+    if _cached_fast_embedder is None or _cached_fast_embedder.model_name != config.EMBEDDING_MODEL:
+        _cached_fast_embedder = FastEmbedEmbeddings(model_name=config.EMBEDDING_MODEL)
+    return _cached_fast_embedder.embed_query(text)

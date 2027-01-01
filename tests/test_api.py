@@ -110,7 +110,6 @@ def test_ask_reuses_cached_answer_until_index_changes(monkeypatch):
     answer_cache.clear()
     monkeypatch.setattr(routes, "run_agent", fake_agent)
     client = TestClient(app)
-
     first = client.post("/api/v1/ask", json={"query": "Where is auth?"}).json()
     second = client.post("/api/v1/ask", json={"query": "  where is AUTH?  "}).json()
     assert first["cache_hit"] is False
@@ -121,6 +120,47 @@ def test_ask_reuses_cached_answer_until_index_changes(monkeypatch):
     third = client.post("/api/v1/ask", json={"query": "Where is auth?"}).json()
     assert third["cache_hit"] is False
     assert len(calls) == 2
+    answer_cache.clear()
+
+
+def test_ask_semantically_reuses_high_confidence_answer(monkeypatch):
+    monkeypatch.setattr(config, "OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(config, "SEMANTIC_CACHE_ENABLED", True)
+    monkeypatch.setattr(config, "SEMANTIC_CACHE_THRESHOLD", 0.94)
+    store = _StubStore(count=5)
+    store.corpus_version = 1
+    monkeypatch.setattr(routes, "get_vector_store", lambda: store)
+    monkeypatch.setattr(routes, "log_query", lambda **kwargs: None)
+    monkeypatch.setattr(
+        routes,
+        "embed_for_semantic_cache",
+        lambda query: [1.0, 0.0] if query == "Where does auth happen?" else [0.97, 0.2431],
+    )
+    calls = []
+
+    def fake_agent(query, source_type=None):
+        calls.append(query)
+        return {
+            "answer": "Authentication starts in the auth middleware.",
+            "confidence": "high",
+            "query": query,
+            "iteration": 1,
+            "termination_reason": "direct_answer",
+            "tool_calls": [],
+            "guardrail_report": {},
+            "retrieved_chunks_text": ["auth middleware evidence"],
+        }
+
+    answer_cache.clear()
+    monkeypatch.setattr(routes, "run_agent", fake_agent)
+    client = TestClient(app)
+    first = client.post("/api/v1/ask", json={"query": "Where does auth happen?"}).json()
+    second = client.post("/api/v1/ask", json={"query": "Explain authentication flow"}).json()
+    assert first["cache_type"] == "miss"
+    assert second["cache_type"] == "semantic"
+    assert second["cache_hit"] is True
+    assert second["cache_similarity"] >= 0.94
+    assert len(calls) == 1
     answer_cache.clear()
 
 
